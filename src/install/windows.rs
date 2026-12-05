@@ -133,6 +133,27 @@ pub fn refresh_environment() {
         "[Environment]::SetEnvironmentVariable('DEVINSTALLER_ENVIRONMENT_REFRESH', $null, 'User')"]), &[]);
 }
 
+fn expand_path_entry(entry: &str) -> String {
+    let mut remaining = entry;
+    let mut output = String::new();
+    while let Some((before, rest)) = remaining.split_once('%') {
+        let Some((name, after)) = rest.split_once('%') else {
+            break;
+        };
+        output.push_str(before);
+        if let Ok(value) = env::var(name) {
+            output.push_str(&value);
+        } else {
+            output.push('%');
+            output.push_str(name);
+            output.push('%');
+        }
+        remaining = after;
+    }
+    output.push_str(remaining);
+    output
+}
+
 fn equivalent(a: &str, b: &str) -> bool {
     let clean = |text: &str| {
         text.trim()
@@ -186,7 +207,10 @@ pub fn add_path(dir: &Path, root: &Path) -> Result<bool> {
         "Install directory contains a PATH separator"
     );
     let (path, kind) = read_path(&key)?;
-    if path.split(';').any(|entry| equivalent(entry, text)) {
+    if path
+        .split(';')
+        .any(|entry| equivalent(&expand_path_entry(entry), text))
+    {
         return Ok(false);
     }
     let separator = if path.is_empty() || path.ends_with(';') {

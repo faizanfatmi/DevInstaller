@@ -105,13 +105,18 @@ pub fn download(
         }
     }
     let actual = format!("{:x}", digest.finalize());
-    anyhow::ensure!(
-        actual.eq_ignore_ascii_case(sha256),
-        "Installer SHA-256 mismatch"
-    );
+    verify_digest(&actual, sha256)?;
     file.sync_all()?;
     log(format!("Verified download ({downloaded} bytes)"));
     Ok(path)
+}
+
+fn verify_digest(actual: &str, expected: &str) -> Result<()> {
+    anyhow::ensure!(
+        actual.eq_ignore_ascii_case(expected),
+        "Installer SHA-256 mismatch"
+    );
+    Ok(())
 }
 
 pub fn install_payload(source: &Path, target: &Path, format: Format, log: &Log<'_>) -> Result<()> {
@@ -205,29 +210,57 @@ pub fn run_installer(path: &Path, format: Format, elevate: bool, log: &Log<'_>) 
     bail!("Installer exited with {status}")
 }
 
+pub fn shell_for(path: &Path) -> &'static str {
+    let mut prefix = [0u8; 256];
+    let count = File::open(path)
+        .and_then(|mut file| file.read(&mut prefix))
+        .unwrap_or(0);
+    let shebang = prefix[..count]
+        .split(|byte| *byte == b'\n')
+        .next()
+        .unwrap_or_default();
+    if let Some(command) = std::str::from_utf8(shebang)
+        .ok()
+        .and_then(|line| line.strip_prefix("#!"))
+    {
+        let mut args = command.split_whitespace();
+        let shell = match args.next() {
+            Some("/usr/bin/env") => args.find(|arg| *arg != "-S"),
+            direct => direct.and_then(|part| part.rsplit('/').next()),
+        };
+        if shell == Some("bash") && Path::new("/bin/bash").is_file() {
+            return "/bin/bash";
+        }
+        if shell == Some("zsh") && Path::new("/bin/zsh").is_file() {
+            return "/bin/zsh";
+        }
+    }
+    "/bin/sh"
+}
+
 fn installer(path: &Path, format: Format, elevate: bool) -> Result<Command> {
     match format {
         Format::Sh if cfg!(target_os = "linux") => {
             let mut cmd = if elevate {
                 let mut auth = command("/usr/bin/pkexec");
-                auth.arg("/bin/sh");
+                auth.arg(shell_for(path));
                 auth
             } else {
-                command("/bin/sh")
+                command(shell_for(path))
             };
             cmd.arg(path);
             Ok(cmd)
         }
         Format::Sh if cfg!(target_os = "macos") && !elevate => {
-            let mut cmd = command("/bin/sh");
+            let mut cmd = command(shell_for(path));
             cmd.arg(path);
             Ok(cmd)
         }
         Format::Sh | Format::Pkg if cfg!(target_os = "macos") => {
             let prefix = if format == Format::Pkg {
-                "/usr/sbin/installer -target / -pkg "
+                "/usr/sbin/installer -target / -pkg ".to_owned()
             } else {
-                "/bin/sh "
+                format!("{} ", shell_for(path))
             };
             let mut cmd = command("/usr/bin/osascript");
             cmd.args(["-e", "on run argv", "-e",
@@ -240,5 +273,16 @@ fn installer(path: &Path, format: Format, elevate: bool) -> Result<Command> {
             super::windows::installer(path, format, elevate)
         }
         _ => bail!("Unsupported installer format on this platform"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rejects_a_payload_with_a_different_digest() {
+        assert!(verify_digest(&"a".repeat(64), &"b".repeat(64)).is_err());
+        assert!(verify_digest(&"a".repeat(64), &"A".repeat(64)).is_ok());
     }
 }

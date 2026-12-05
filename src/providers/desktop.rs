@@ -42,7 +42,9 @@ impl SystemProvider {
                 if query.is_empty() {
                     return Ok(Vec::new());
                 }
-                let output = self.winget(&["search", "--query", query, "--count", "80"])?;
+                let output = self.winget(&[
+                    "search", "--query", query, "--count", "80", "--source", "winget",
+                ])?;
                 winget_rows(&output)
                     .into_iter()
                     .filter_map(|fields| {
@@ -268,34 +270,42 @@ impl SystemProvider {
 
     fn flatpak(&self, installed: bool, updates: bool) -> Result<Vec<Offer>> {
         let mut offers = Vec::new();
+        let mut failure = None;
+        let mut succeeded = false;
         for scope in ["user", "system"] {
-            let mut cmd = self.command();
-            cmd.arg(if installed { "list" } else { "remote-ls" })
-                .arg(format!("--{scope}"))
-                .arg("--columns=ref,name,version,origin,description");
-            if updates {
-                cmd.arg("--updates");
-            }
-            let output = read(&mut cmd, &[])?;
-            offers.extend(output.lines().filter_map(|line| {
-                let mut fields = line.splitn(5, '\t');
-                let id = fields.next()?;
-                let (kind, reference) = id.split_once('/')?;
-                let component = reference.split('/').next()?;
-                let mut offer = named(Backend::Flatpak, id, fields.next()?, fields.next()?);
-                offer.kind = if kind == "app" {
-                    Kind::Desktop
-                } else {
-                    Kind::Runtime
-                };
-                if kind == "app" {
-                    offer.component = Some(component.to_owned());
+            // flatpak list returns a partial ref. Query apps and runtimes
+            // separately so their installed keys match remote-ls full refs.
+            let kinds: &[&str] = if installed {
+                &["app", "runtime"]
+            } else {
+                &[""]
+            };
+            for kind in kinds {
+                let mut cmd = self.command();
+                cmd.arg(if installed { "list" } else { "remote-ls" })
+                    .arg(format!("--{scope}"))
+                    .arg("--columns=ref:full,name:full,version:full,origin:full,description:full");
+                if installed {
+                    cmd.arg(format!("--{kind}"));
                 }
-                offer.key.origin = fields.next()?.to_owned();
-                offer.key.scope = scope.to_owned();
-                offer.summary = fields.next().unwrap_or_default().to_owned();
-                Some(offer)
-            }));
+                if updates {
+                    cmd.arg("--updates");
+                }
+                match read(&mut cmd, &[]) {
+                    Ok(output) => {
+                        succeeded = true;
+                        offers.extend(
+                            output
+                                .lines()
+                                .filter_map(|line| flatpak_row(line, scope, kind)),
+                        );
+                    }
+                    Err(error) => failure = Some(error),
+                }
+            }
+        }
+        if !succeeded && let Some(error) = failure {
+            return Err(error);
         }
         Ok(offers)
     }
@@ -304,7 +314,7 @@ impl SystemProvider {
         read(
             self.command().args(args).args(["--disable-interactivity"]),
             &[
-                -1978335214, // APPINSTALLER_CLI_ERROR_NO_APPLICATIONS_FOUND
+                0x8A15_0014_u32 as i32, // APPINSTALLER_CLI_ERROR_NO_APPLICATIONS_FOUND
             ],
         )
     }
@@ -328,6 +338,32 @@ impl SystemProvider {
             })
             .collect())
     }
+}
+
+fn flatpak_row(line: &str, scope: &str, kind: &str) -> Option<Offer> {
+    let mut fields = line.splitn(5, '\t');
+    let reference = fields.next()?;
+    let full_ref = if reference.starts_with("app/") || reference.starts_with("runtime/") {
+        reference.to_owned()
+    } else if !kind.is_empty() {
+        format!("{kind}/{reference}")
+    } else {
+        return None;
+    };
+    let [kind, component, _, _] = full_ref.split('/').collect::<Vec<_>>().try_into().ok()?;
+    let mut offer = named(Backend::Flatpak, &full_ref, fields.next()?, fields.next()?);
+    offer.kind = if kind == "app" {
+        Kind::Desktop
+    } else {
+        Kind::Runtime
+    };
+    if kind == "app" {
+        offer.component = Some(component.to_owned());
+    }
+    offer.key.origin = fields.next()?.to_owned();
+    offer.key.scope = scope.to_owned();
+    offer.summary = fields.next().unwrap_or_default().to_owned();
+    Some(offer)
 }
 
 fn named(backend: Backend, id: &str, name: &str, version: &str) -> Offer {
@@ -394,6 +430,25 @@ fn winget_rows(output: &str) -> Vec<Vec<String>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn flatpak_installed_ref_matches_its_remote_update() {
+        let old = flatpak_row(
+            "org.videolan.VLC/x86_64/stable\tVLC\t3.0.20\tflathub\tMedia player",
+            "user",
+            "app",
+        )
+        .unwrap();
+        let new = flatpak_row(
+            "app/org.videolan.VLC/x86_64/stable\tVLC\t3.0.21\tflathub\tMedia player",
+            "user",
+            "",
+        )
+        .unwrap();
+        assert_eq!(old.key, new.key);
+        assert_eq!(new.component.as_deref(), Some("org.videolan.VLC"));
+        assert_ne!(old.version, new.version);
+    }
 
     #[test]
     fn parses_winget_rows_with_an_empty_available_column() {

@@ -174,6 +174,8 @@ pub struct Recipe {
     pub remove: Option<RecipeAction>,
     #[serde(default)]
     pub elevate: bool,
+    #[serde(default)]
+    pub track_release: bool,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]

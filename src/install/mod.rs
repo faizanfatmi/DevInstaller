@@ -1,4 +1,5 @@
 mod payload;
+mod release;
 #[cfg(windows)]
 pub(crate) mod windows;
 
@@ -28,6 +29,8 @@ pub struct Store {
     catalog: Catalog,
     providers: Vec<SystemProvider>,
     root: PathBuf,
+    bin: PathBuf,
+    releases: release::Releases,
 }
 
 #[derive(Clone, Debug)]
@@ -39,6 +42,9 @@ pub struct LocalFile {
 
 impl LocalFile {
     pub fn open(path: PathBuf, portable: bool, elevate: bool) -> Result<Self> {
+        #[cfg(windows)]
+        let path = dunce::canonicalize(path)?;
+        #[cfg(not(windows))]
         let path = path.canonicalize()?;
         let extension = path
             .extension()
@@ -76,7 +82,7 @@ impl LocalFile {
 
     pub fn description(&self) -> String {
         let method = match self.format {
-            Format::Sh => "/bin/sh",
+            Format::Sh => payload::shell_for(&self.path),
             Format::Bat => "Command Prompt",
             Format::Ps1 => "PowerShell",
             Format::Msi => "Windows Installer",
@@ -110,16 +116,31 @@ struct Receipt {
     pending: bool,
     #[serde(default)]
     expected_digest: Option<String>,
+    #[serde(default)]
+    previous: Option<Box<Receipt>>,
+    #[serde(default)]
+    removing: bool,
 }
 
 impl Store {
     pub fn open() -> Result<Self> {
         let dirs = directories::ProjectDirs::from("io", "DevInstaller", "DevInstaller")
             .context("Could not locate your application data directory")?;
+        let root = dirs.data_local_dir().to_path_buf();
+        let bin = if cfg!(windows) {
+            root.join("bin")
+        } else {
+            let dirs = directories::BaseDirs::new().context("No home directory")?;
+            dirs.executable_dir()
+                .map(Path::to_path_buf)
+                .unwrap_or_else(|| dirs.home_dir().join(".local/bin"))
+        };
         let store = Self {
             catalog: Catalog::bundled()?,
             providers: providers::detect(),
-            root: dirs.data_local_dir().to_path_buf(),
+            root,
+            bin,
+            releases: release::Releases::default(),
         };
         fs::create_dir_all(&store.root)?;
         store.db()?;
@@ -220,18 +241,27 @@ impl Store {
         {
             Ok(receipts) => {
                 for receipt in receipts {
-                    if !receipt.pending && receipt.check.as_ref().is_none_or(|file| file.exists()) {
+                    if !receipt.pending
+                        && !receipt.removing
+                        && receipt.check.as_ref().is_none_or(|file| file.exists())
+                    {
                         if include_updates
                             && let Some(recipe) = self
                                 .catalog
                                 .recipes()
                                 .find(|recipe| recipe.offer.key == receipt.offer.key)
-                            && is_newer(&recipe.offer.version, &receipt.offer.version)
                         {
-                            snapshot.updates.push(Update {
-                                installed: receipt.offer.clone(),
-                                available: recipe.offer.version.clone(),
-                            });
+                            match self.releases.update(recipe, &receipt.offer.version) {
+                                Ok(Some(recipe)) => snapshot.updates.push(Update {
+                                    installed: receipt.offer.clone(),
+                                    available: recipe.offer.version,
+                                }),
+                                Ok(None) => {}
+                                Err(error) => snapshot.messages.push(format!(
+                                    "Could not check updates for {} · {error:#}",
+                                    receipt.offer.name
+                                )),
+                            }
                         }
                         installed.push(receipt.offer);
                     }
@@ -312,6 +342,18 @@ impl Store {
             .recipes()
             .find(|recipe| recipe.offer.key == *key)
             .context("This installation recipe is unavailable")?;
+        let update;
+        let recipe = if operation == Operation::Update {
+            let installed =
+                Self::receipt(&db, key)?.context("Installation record no longer exists")?;
+            update = self
+                .releases
+                .update(recipe, &installed.offer.version)?
+                .context("No newer compatible asset is available")?;
+            &update
+        } else {
+            recipe
+        };
         let staging = tempfile::tempdir_in(&self.root)?;
         let payload = download(
             &recipe.url,
@@ -337,6 +379,11 @@ impl Store {
     pub fn apply_local(&self, file: &LocalFile, log: &Log<'_>) -> Result<()> {
         let _lock = self.lock()?;
         let db = self.db()?;
+        let mut messages = Vec::new();
+        self.reconcile_locked(&db, &mut messages)?;
+        for message in messages {
+            log(message);
+        }
         let staging = tempfile::tempdir_in(&self.root)?;
         let name = file
             .path
@@ -405,9 +452,15 @@ impl Store {
             path_dir: None,
             pending: true,
             expected_digest: None,
+            previous: previous
+                .as_ref()
+                .filter(|receipt| !receipt.pending)
+                .cloned()
+                .map(Box::new),
+            removing: false,
         };
         if matches!(request.format, Format::Binary | Format::AppImage) {
-            let bin = self.bin_dir()?;
+            let bin = self.bin.clone();
             let name = request
                 .executable
                 .or_else(|| request.source.file_name().and_then(|name| name.to_str()))
@@ -417,7 +470,9 @@ impl Store {
                 .as_ref()
                 .is_some_and(|previous| previous.files.contains(&target));
             anyhow::ensure!(
-                !target.exists() || owns_target,
+                fs::symlink_metadata(&target)
+                    .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
+                    || owns_target,
                 "{} already exists",
                 target.display()
             );
@@ -482,9 +537,10 @@ impl Store {
                 check.display()
             );
         }
-        receipt.pending = false;
-        Self::save(db, &receipt)?;
         self.setup_path(&receipt, log)?;
+        receipt.pending = false;
+        receipt.previous = None;
+        Self::save(db, &receipt)?;
         if receipt.files.is_empty() && receipt.check.is_none() {
             log("Installer completed. This is an execution record without an installed version or uninstall action.".into());
         }
@@ -492,7 +548,12 @@ impl Store {
     }
 
     fn remove(&self, db: &Connection, key: &Key, log: &Log<'_>) -> Result<()> {
-        let receipt = Self::receipt(db, key)?.context("Installation record no longer exists")?;
+        let mut receipt =
+            Self::receipt(db, key)?.context("Installation record no longer exists")?;
+        anyhow::ensure!(
+            !receipt.pending,
+            "Finish the interrupted installation before removing it"
+        );
         if receipt.files.is_empty() {
             let recipe = self
                 .catalog
@@ -520,35 +581,32 @@ impl Store {
                 );
             }
         }
+        receipt.removing = true;
+        Self::save(db, &receipt)?;
+        self.remove_owned_files(db, &receipt)
+    }
+
+    fn remove_owned_files(&self, db: &Connection, receipt: &Receipt) -> Result<()> {
         for file in &receipt.files {
-            if file.is_dir() {
-                fs::remove_dir_all(file)?;
-            } else if file.exists() {
-                fs::remove_file(file)?;
+            match fs::symlink_metadata(file) {
+                Ok(info) if info.is_dir() => fs::remove_dir_all(file)?,
+                Ok(_) => fs::remove_file(file)?,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => return Err(error.into()),
             }
         }
         #[cfg(windows)]
         if let Some(dir) = &receipt.path_dir {
-            let shared = Self::receipts(db)?
-                .iter()
-                .any(|other| other.offer.key != *key && other.path_dir.as_ref() == Some(dir));
+            let shared = Self::receipts(db)?.iter().any(|other| {
+                other.offer.key != receipt.offer.key
+                    && other.path_dir.as_ref() == Some(dir)
+                    && !other.removing
+            });
             if !shared {
                 windows::remove_path(dir, &self.root)?;
             }
         }
-        Self::forget(db, key)
-    }
-
-    fn bin_dir(&self) -> Result<PathBuf> {
-        if cfg!(windows) {
-            return Ok(self.root.join("bin"));
-        }
-        let dirs = directories::BaseDirs::new().context("No home directory")?;
-        let bin = dirs
-            .executable_dir()
-            .map(Path::to_path_buf)
-            .unwrap_or_else(|| dirs.home_dir().join(".local/bin"));
-        Ok(bin)
+        Self::forget(db, &receipt.offer.key)
     }
 
     fn setup_path(&self, receipt: &Receipt, log: &Log<'_>) -> Result<()> {
@@ -567,11 +625,11 @@ impl Store {
             && receipt
                 .files
                 .first()
-                .is_some_and(|file| file.parent() == self.bin_dir().ok().as_deref())
+                .is_some_and(|file| file.parent() == Some(self.bin.as_path()))
         {
-            let bin = self.bin_dir()?;
+            let bin = &self.bin;
             if !std::env::var_os("PATH")
-                .is_some_and(|path| std::env::split_paths(&path).any(|part| part == bin))
+                .is_some_and(|path| std::env::split_paths(&path).any(|part| part == *bin))
             {
                 log(format!(
                     "Add {} to your shell PATH, or use the installed command by its full path.",
@@ -639,10 +697,18 @@ impl Store {
                 .iter()
                 .find(|provider| provider.backend == key.backend)
             {
-                let installed = provider
-                    .installed()?
-                    .iter()
-                    .any(|offer| offer.key.id == key.id);
+                let installed = match provider.installed() {
+                    Ok(installed) => installed
+                        .iter()
+                        .any(|offer| offer.key.id == key.id && offer.key.scope == key.scope),
+                    Err(error) => {
+                        messages.push(format!(
+                            "Could not verify the interrupted {action} for {} · {error:#}",
+                            key.id
+                        ));
+                        continue;
+                    }
+                };
                 messages.push(format!(
                     "{action} for {} was interrupted. The provider currently reports it {}.",
                     key.id,
@@ -654,25 +720,69 @@ impl Store {
             db.execute("DELETE FROM jobs WHERE source = ?1", [source])?;
         }
         let mut receipts = Self::receipts(db)?;
-        for receipt in &mut receipts {
-            if receipt.pending
-                && receipt.check.as_ref().is_some_and(|path| {
+        receipts.retain_mut(|receipt| {
+            if receipt.removing {
+                if let Err(error) = self.remove_owned_files(db, receipt) {
+                    messages.push(format!(
+                        "{} has an unfinished uninstall · {error:#}",
+                        receipt.offer.name
+                    ));
+                    return true;
+                }
+                return false;
+            }
+            if !receipt.pending {
+                return true;
+            }
+            let verified = |receipt: &Receipt| {
+                receipt.check.as_ref().is_some_and(|path| {
                     path.exists()
                         && receipt.expected_digest.as_ref().is_none_or(|digest| {
                             hash_file(path).is_ok_and(|actual| actual == *digest)
                         })
                 })
+            };
+            if verified(receipt) {
+                let mut completed = receipt.clone();
+                completed.pending = false;
+                completed.previous = None;
+                match self
+                    .setup_path(&completed, &|_| {})
+                    .and_then(|()| Self::save(db, &completed))
+                {
+                    Ok(()) => *receipt = completed,
+                    Err(error) => messages.push(format!(
+                        "Could not finish installing {} · {error:#}",
+                        receipt.offer.name
+                    )),
+                }
+            } else if let Some(previous) = receipt
+                .previous
+                .as_ref()
+                .filter(|previous| verified(previous))
             {
-                receipt.pending = false;
-                self.setup_path(receipt, &|_| {})?;
-                Self::save(db, receipt)?;
-            } else if receipt.pending {
+                let restored = (**previous).clone();
+                match Self::save(db, &restored) {
+                    Ok(()) => {
+                        messages.push(format!(
+                            "{} kept its previous version after an interrupted update.",
+                            restored.offer.name
+                        ));
+                        *receipt = restored;
+                    }
+                    Err(error) => messages.push(format!(
+                        "Could not restore the record for {} · {error:#}",
+                        receipt.offer.name
+                    )),
+                }
+            } else {
                 messages.push(format!(
                     "{} has an unfinished install. Review or retry its original source.",
                     receipt.offer.name
                 ));
             }
-        }
+            true
+        });
         Ok(receipts)
     }
 }
@@ -697,4 +807,86 @@ fn is_newer(candidate: &str, installed: &str) -> bool {
             .ok()
     };
     matches!((numeric(candidate), numeric(installed)), (Some(new), Some(old)) if new > old)
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    fn sandbox() -> (tempfile::TempDir, Store) {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store {
+            catalog: Catalog::bundled().unwrap(),
+            providers: vec![],
+            root: dir.path().to_path_buf(),
+            bin: dir.path().join("bin"),
+            releases: release::Releases::default(),
+        };
+        (dir, store)
+    }
+
+    #[test]
+    fn portable_install_is_recorded_can_be_replaced_and_can_be_removed() {
+        let (dir, store) = sandbox();
+        let source = dir.path().join("demo");
+        fs::write(&source, b"first version").unwrap();
+        let file = LocalFile::open(source.clone(), true, false).unwrap();
+        store.apply_local(&file, &|_| {}).unwrap();
+        let destination = store.bin.join("demo");
+        assert_eq!(fs::read(&destination).unwrap(), b"first version");
+
+        fs::write(source, b"second version").unwrap();
+        store.apply_local(&file, &|_| {}).unwrap();
+        assert_eq!(fs::read(&destination).unwrap(), b"second version");
+        let records = store.inventory(false);
+        assert_eq!(records.products.len(), 1);
+        let key = &records.products[0].preferred().key;
+        assert!(store.removable(key));
+        store.apply(key, Operation::Remove, &|_| {}).unwrap();
+        assert!(!destination.exists());
+        assert!(store.inventory(false).products.is_empty());
+    }
+
+    #[test]
+    fn an_interrupted_portable_update_restores_the_previous_receipt() {
+        let (dir, store) = sandbox();
+        let source = dir.path().join("app");
+        fs::write(&source, b"old payload").unwrap();
+        store
+            .apply_local(&LocalFile::open(source, true, false).unwrap(), &|_| {})
+            .unwrap();
+        let db = store.db().unwrap();
+        let mut previous = Store::receipts(&db).unwrap().pop().unwrap();
+        previous.offer.version = "1.0".into();
+        let mut pending = previous.clone();
+        pending.previous = Some(Box::new(previous));
+        pending.offer.version = "2.0".into();
+        pending.expected_digest = Some("new payload digest".into());
+        pending.pending = true;
+        Store::save(&db, &pending).unwrap();
+
+        let records = store.inventory(false);
+        assert_eq!(records.products[0].preferred().version, "1.0");
+        assert_eq!(fs::read(store.bin.join("app")).unwrap(), b"old payload");
+        assert!(
+            records
+                .messages
+                .iter()
+                .any(|message| message.contains("previous version"))
+        );
+    }
+
+    #[test]
+    fn a_one_off_script_records_execution_without_an_uninstaller() {
+        let (dir, store) = sandbox();
+        let path = dir.path().join("install.sh");
+        fs::write(&path, b"printf installed > marker").unwrap();
+        store
+            .apply_local(&LocalFile::open(path, false, false).unwrap(), &|_| {})
+            .unwrap();
+        assert_eq!(fs::read(dir.path().join("marker")).unwrap(), b"installed");
+        let installed = store.inventory(false);
+        assert_eq!(installed.products.len(), 1);
+        assert!(!store.removable(&installed.products[0].preferred().key));
+    }
 }

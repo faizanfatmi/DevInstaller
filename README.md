@@ -12,7 +12,7 @@ DevInstaller brings desktop apps, command-line tools, libraries, SDKs, runtimes,
 
 The app detects tools available on the current machine. Linux systems with an unsupported native package manager can still use compatible portable sources and configured Flatpak remotes. Native system packages use normal package-manager privileges and restrictions. On Arch, pacman applies updates as a full system upgrade.
 
-DevInstaller verifies the SHA-256 digest of curated downloads. Portable files installed through DevInstaller can be removed from Installed. One-off scripts and graphical installers may only provide an execution record. Install from file previews the interpreter and privilege level before running an installer.
+DevInstaller verifies the SHA-256 digest of curated downloads. The included jq and Neovim recipes also check the upstream release for updates when you open Updates. Portable files installed through DevInstaller can be removed from Installed. One-off scripts and graphical installers may only provide an execution record. Install from file previews the interpreter and privilege level before running an installer.
 
 DevInstaller adds the directory for its managed Windows command-line executables to the user PATH when needed. Open a new terminal after a change. WinGet, Chocolatey, and external installers manage their own PATH changes. On Linux and macOS, managed commands are placed in the user’s executable directory, usually `~/.local/bin`.
 

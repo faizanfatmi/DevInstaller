@@ -42,6 +42,7 @@ zbus = "5.19"
 
 [target.'cfg(windows)'.dependencies]
 winreg = "0.55"
+dunce = "1"
 
 [profile.dev]
 debug = 0

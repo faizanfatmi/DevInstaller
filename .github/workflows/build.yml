@@ -46,7 +46,7 @@ jobs:
         if: runner.os == 'Linux'
         run: cargo fmt --all -- --check
       - name: Test
-        run: cargo test --locked --lib
+        run: cargo test --locked --release --lib
       - name: Build
         run: cargo build --locked --release
       - name: Package Linux AppImage
