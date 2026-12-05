@@ -1,6 +1,8 @@
 mod appstream;
 mod desktop;
 mod linux;
+#[cfg(target_os = "linux")]
+mod packagekit;
 
 use std::{
     io::{BufRead, BufReader},
@@ -93,7 +95,7 @@ impl Provider for SystemProvider {
     fn search(&self, query: &str) -> Result<Vec<Offer>> {
         if self.backend <= Backend::Zypper {
             let mut offers = self.linux_search(query)?;
-            appstream::enrich(query, &mut offers);
+            appstream::enrich(self, query, &mut offers);
             Ok(offers)
         } else {
             let mut offers = self.desktop_search(query)?;
@@ -125,6 +127,10 @@ impl Provider for SystemProvider {
     fn apply(&self, key: &Key, operation: Operation, log: &Log<'_>) -> Result<()> {
         anyhow::ensure!(key.backend == self.backend, "Source has changed");
         validate_id(&key.id)?;
+        #[cfg(target_os = "linux")]
+        if self.backend == Backend::PackageKit {
+            return packagekit::apply(key, operation, log);
+        }
         let mut cmd = if self.backend <= Backend::Zypper {
             self.linux_command(key, operation)?
         } else {
@@ -161,6 +167,9 @@ pub fn executable(name: impl AsRef<Path>) -> Option<PathBuf> {
 pub(crate) fn command(path: impl AsRef<Path>) -> Command {
     let mut cmd = Command::new(path.as_ref());
     cmd.env("LC_ALL", "C").env("LANG", "C").env("NO_COLOR", "1");
+    if cfg!(target_os = "linux") && std::env::var_os("APPIMAGE").is_some() {
+        cmd.env_remove("LD_LIBRARY_PATH");
+    }
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
@@ -192,6 +201,10 @@ pub(crate) fn read(cmd: &mut Command, allowed: &[i32]) -> Result<String> {
 pub(crate) fn run(cmd: &mut Command, log: &Log<'_>) -> Result<()> {
     let status = stream(cmd, log)?;
     if status.success() {
+        return Ok(());
+    }
+    if cfg!(windows) && matches!(status.code(), Some(1641 | 3010)) {
+        log("Operation completed. Restart Windows to finish.".to_owned());
         return Ok(());
     }
     bail!("{:?} exited with {status}", cmd.get_program())

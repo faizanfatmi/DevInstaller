@@ -33,25 +33,14 @@ pub(super) fn detect() -> Option<SystemProvider> {
         .into_iter()
         .filter(|(_, _, ids)| ids.iter().any(|id| family.contains(id)))
         .find_map(|(backend, name, _)| SystemProvider::detect(backend, name));
-    // Prefer the distribution's CLI when present. Fall back to PackageKit only
-    // when its daemon reports that it can perform the complete package lifecycle.
-    native.or_else(|| {
-        let provider = SystemProvider::detect(Backend::PackageKit, "pkcon")?;
-        let roles = read(provider.command().arg("get-roles"), &[])
-            .ok()?
-            .to_lowercase();
-        [
-            "search-name",
-            "get-packages",
-            "get-updates",
-            "install-packages",
-            "update-packages",
-            "remove-packages",
-        ]
-        .iter()
-        .all(|role| roles.contains(role))
-        .then_some(provider)
-    })
+    #[cfg(target_os = "linux")]
+    let native = native.or_else(|| {
+        super::packagekit::available().then(|| SystemProvider {
+            backend: Backend::PackageKit,
+            program: Default::default(),
+        })
+    });
+    native
 }
 
 impl SystemProvider {
@@ -81,7 +70,9 @@ impl SystemProvider {
                 )?;
                 let lines: Vec<_> = output.lines().collect();
                 lines
-                    .chunks_exact(2)
+                    .as_chunks::<2>()
+                    .0
+                    .iter()
                     .filter_map(|pair| {
                         let mut fields = pair[0].split_whitespace();
                         let (_, id) = fields.next()?.split_once('/')?;
@@ -128,16 +119,8 @@ impl SystemProvider {
                 )?;
                 zypper(&output, backend, false)?
             }
-            Backend::PackageKit => {
-                let mut cmd = self.command();
-                cmd.args(["--plain", "--filter", "~installed"]);
-                if query.is_empty() {
-                    cmd.arg("get-packages");
-                } else {
-                    cmd.args(["search", "name", query]);
-                }
-                packagekit(&read(&mut cmd, &[5])?)
-            }
+            #[cfg(target_os = "linux")]
+            Backend::PackageKit => super::packagekit::search(query)?,
             _ => bail!("Unsupported native provider"),
         })
     }
@@ -194,11 +177,8 @@ impl SystemProvider {
                     &[],
                 )?,
             ),
-            Backend::PackageKit => packagekit(&read(
-                self.command()
-                    .args(["--plain", "--filter", "installed", "get-packages"]),
-                &[5],
-            )?),
+            #[cfg(target_os = "linux")]
+            Backend::PackageKit => super::packagekit::installed()?,
             _ => bail!("Unsupported native provider"),
         })
     }
@@ -254,10 +234,8 @@ impl SystemProvider {
                 backend,
                 true,
             )?,
-            Backend::PackageKit => packagekit(&read(
-                self.command().args(["--plain", "get-updates"]),
-                &[5],
-            )?),
+            #[cfg(target_os = "linux")]
+            Backend::PackageKit => return super::packagekit::updates(),
             _ => bail!("Unsupported native provider"),
         };
         let installed: BTreeMap<_, _> = self
@@ -268,10 +246,7 @@ impl SystemProvider {
         Ok(candidates
             .into_iter()
             .filter_map(|candidate| {
-                let mut installed = installed.get(&candidate.key.id)?.clone();
-                if backend == Backend::PackageKit {
-                    installed.key.origin = candidate.key.origin;
-                }
+                let installed = installed.get(&candidate.key.id)?.clone();
                 Some(Update {
                     installed,
                     available: candidate.version,
@@ -284,19 +259,6 @@ impl SystemProvider {
         use Backend::*;
         use Operation::*;
         let id = &key.id;
-        if self.backend == PackageKit {
-            let action = match op {
-                Install => "install",
-                Update => "update",
-                Remove => "remove",
-            };
-            // pkcon treats a package name as a filter. install/update/remove
-            // resolve against its own database and perform authorization via polkit.
-            return Ok(with_args(
-                self.command(),
-                &["--plain", "--noninteractive", action, id],
-            ));
-        }
         let tool = self.program.canonicalize()?;
         anyhow::ensure!(
             tool.starts_with(Path::new("/usr/bin")) || tool.starts_with(Path::new("/usr/sbin")),
@@ -350,33 +312,6 @@ fn tabular(backend: Backend, output: &str) -> Vec<Offer> {
         .collect()
 }
 
-fn packagekit(output: &str) -> Vec<Offer> {
-    output
-        .lines()
-        .filter_map(|line| {
-            let (_, remainder) = line.trim().split_once(char::is_whitespace)?;
-            let text = remainder.trim();
-            if text.ends_with(')') {
-                let (package, repo) = text.rsplit_once(" (")?;
-                let (id, details) = package.split_once('-')?;
-                let version = details
-                    .rsplit_once('.')
-                    .map_or(details, |(version, _)| version);
-                let mut offer = named(Backend::PackageKit, id, version);
-                offer.key.origin = repo.trim_end_matches(')').to_owned();
-                return Some(offer);
-            }
-            let mut id = text.split_whitespace().next()?.split(';');
-            let package = id.next()?;
-            let version = id.next()?;
-            id.next()?;
-            let mut offer = named(Backend::PackageKit, package, version);
-            offer.key.origin = id.next().unwrap_or_default().to_owned();
-            Some(offer)
-        })
-        .collect()
-}
-
 fn zypper(output: &str, backend: Backend, updates: bool) -> Result<Vec<Offer>> {
     use quick_xml::{Reader, events::Event};
     let mut reader = Reader::from_str(output);
@@ -399,11 +334,7 @@ fn zypper(output: &str, backend: Backend, updates: bool) -> Result<Vec<Offer>> {
                     .collect();
                 if let (Some(id), Some(version)) = (
                     attributes.get(b"name".as_slice()),
-                    attributes.get(if updates {
-                        b"edition".as_slice()
-                    } else {
-                        b"edition".as_slice()
-                    }),
+                    attributes.get(b"edition".as_slice()),
                 ) {
                     let id = attributes
                         .get(b"arch".as_slice())

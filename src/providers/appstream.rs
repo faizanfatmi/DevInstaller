@@ -5,10 +5,10 @@ use std::{
 
 use quick_xml::{Reader, events::Event};
 
-use super::{command, executable, read};
+use super::{SystemProvider, command, executable, read};
 use crate::catalog::{Kind, Offer};
 
-pub(super) fn enrich(query: &str, offers: &mut [Offer]) {
+pub(super) fn enrich(provider: &SystemProvider, query: &str, offers: &mut Vec<Offer>) {
     let Some(cli) = executable("appstreamcli") else {
         return;
     };
@@ -22,7 +22,7 @@ pub(super) fn enrich(query: &str, offers: &mut [Offer]) {
     for id in output
         .lines()
         .filter_map(|line| line.trim().strip_prefix("Identifier:"))
-        .map(str::trim)
+        .filter_map(|line| line.split_whitespace().next())
         .filter(|id| super::validate_id(id).is_ok())
         .take(24)
     {
@@ -35,6 +35,32 @@ pub(super) fn enrich(query: &str, offers: &mut [Offer]) {
             }
         }
     }
+    let package_ids = offers
+        .iter()
+        .map(|offer| offer.key.native_name())
+        .collect::<std::collections::BTreeSet<_>>();
+    let additional = std::thread::scope(|scope| {
+        metadata
+            .keys()
+            .filter(|key| !package_ids.contains(key.as_str()))
+            .take(6)
+            .map(|package| {
+                scope.spawn(move || {
+                    provider
+                        .linux_search(package)
+                        .unwrap_or_default()
+                        .into_iter()
+                        .filter(|offer| offer.key.native_name() == package.as_str())
+                        .collect::<Vec<_>>()
+                })
+            })
+            .collect::<Vec<_>>()
+            .into_iter()
+            .filter_map(|request| request.join().ok())
+            .flatten()
+            .collect::<Vec<_>>()
+    });
+    offers.extend(additional);
     for offer in offers {
         enrich_offer(offer, &metadata);
     }
@@ -140,15 +166,7 @@ fn component(xml: &str) -> Option<Component> {
 }
 
 fn enrich_offer(offer: &mut Offer, metadata: &BTreeMap<String, Component>) {
-    let id = &offer.key.id;
-    let plain_id = id.split_once(':').map_or(id.as_str(), |(name, _)| name);
-    let unqualified = plain_id
-        .rsplit_once('.')
-        .filter(|(_, arch)| {
-            ["x86_64", "aarch64", "noarch", "i686", "s390x", "ppc64le"].contains(arch)
-        })
-        .map_or(plain_id, |(name, _)| name);
-    let Some(component) = metadata.get(plain_id).or_else(|| metadata.get(unqualified)) else {
+    let Some(component) = metadata.get(offer.key.native_name()) else {
         return;
     };
     offer.component = Some(component.id.trim_end_matches(".desktop").to_owned());
@@ -161,7 +179,13 @@ fn enrich_offer(offer: &mut Offer, metadata: &BTreeMap<String, Component>) {
     offer.kind = component.kind;
     offer.icon = component.icons.iter().find_map(|icon| {
         let icon = Path::new(icon);
-        let filename = icon.file_name()?;
+        let basename = icon.file_name()?;
+        let fallback = format!("{}.png", basename.to_string_lossy());
+        let filename = if icon.extension().is_none() {
+            std::ffi::OsStr::new(&fallback)
+        } else {
+            basename
+        };
         let roots = [
             "/usr/share/pixmaps",
             "/usr/share/icons/hicolor/128x128/apps",

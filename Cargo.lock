@@ -1338,6 +1338,7 @@ dependencies = [
  "tempfile",
  "ureq",
  "winreg 0.55.0",
+ "zbus",
 ]
 
 [[package]]

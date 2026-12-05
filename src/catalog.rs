@@ -88,6 +88,16 @@ impl Key {
         }
     }
 
+    pub fn native_name(&self) -> &str {
+        match self.backend {
+            Backend::Apt => self.id.split(':').next().unwrap_or(&self.id),
+            Backend::Dnf | Backend::Zypper => {
+                self.id.rsplit_once('.').map_or(&self.id, |(name, _)| name)
+            }
+            _ => &self.id,
+        }
+    }
+
     pub fn label(&self) -> String {
         [self.backend.label(), &self.origin, &self.scope]
             .into_iter()
@@ -214,7 +224,9 @@ impl Catalog {
             let alias = self.data.aliases.iter().find(|alias| {
                 alias.sources.iter().any(|key| {
                     key.backend == offer.key.backend
-                        && key.id == offer.key.id
+                        && (key.id == offer.key.native_name()
+                            || (key.backend == Backend::WinGet
+                                && key.id.eq_ignore_ascii_case(&offer.key.id)))
                         && (key.origin.is_empty() || key.origin == offer.key.origin)
                         && (key.scope.is_empty() || key.scope == offer.key.scope)
                 })
