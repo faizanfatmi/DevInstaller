@@ -321,7 +321,7 @@ impl StoreView {
                                 Button::new("refresh")
                                     .ghost()
                                     .rounded(px(999.))
-                                    .icon(IconName::Redo2)
+                                    .icon(Icon::empty().path("icons/refresh.svg"))
                                     .tooltip("Refresh")
                                     .loading(self.loading && self.details.is_some())
                                     .disabled(self.loading || self.working)
@@ -1513,6 +1513,7 @@ fn product_screenshots(product: &Product) -> &'static [Screenshot] {
 
 pub(super) fn embedded_asset(path: &str) -> Option<&'static [u8]> {
     Some(match path {
+        "icons/refresh.svg" => include_bytes!("../assets/refresh.svg"),
         "branding/logo.png" => include_bytes!("../logo.png"),
         "branding/neovim.png" => include_bytes!("../assets/neovim.png"),
         "branding/gimp.png" => include_bytes!("../assets/gimp.png"),
