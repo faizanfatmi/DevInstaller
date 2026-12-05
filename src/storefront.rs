@@ -238,7 +238,7 @@ impl StoreView {
             .flex_shrink_0()
             .border_b_1()
             .border_color(palette.border())
-            .bg(palette.surface())
+            .bg(palette.chrome())
             .child(
                 div()
                     .w_full()
@@ -490,11 +490,11 @@ impl StoreView {
             .overflow_hidden()
             .rounded(px(22.))
             .border_1()
-            .border_color(palette.tone(0xd7e1f8, 0x384865))
+            .border_color(palette.tone(0xd7e1f8, 0x414141))
             .bg(linear_gradient(
                 115.,
-                linear_color_stop(palette.tone(0xe9e8ff, 0x282641), 0.),
-                linear_color_stop(palette.tone(0xe0efff, 0x243957), 1.),
+                linear_color_stop(palette.tone(0xe9e8ff, 0x303030), 0.),
+                linear_color_stop(palette.tone(0xe0efff, 0x282828), 1.),
             ))
             .child(
                 div()
@@ -538,7 +538,7 @@ impl StoreView {
                             .child(
                                 div()
                                     .text_sm()
-                                    .text_color(palette.tone(0x1b2b4c, 0xdce8ff))
+                                    .text_color(palette.tone(0x1b2b4c, 0xdcdcdc))
                                     .child(summary),
                             )
                             .child(
@@ -635,10 +635,10 @@ impl StoreView {
             .cursor_pointer()
             .focusable()
             .tab_stop(true)
-            .focus(|card| card.border_color(palette.accent()))
+            .focus(|card| card.border_color(palette.focus_ring()))
             .hover(|card| {
-                card.border_color(palette.tone(0xb1c7ea, 0x59709a))
-                    .bg(palette.tone(0xfbfcff, 0x242e3d))
+                card.border_color(palette.tone(0xb1c7ea, 0x5d5d5d))
+                    .bg(palette.tone(0xfbfcff, 0x303030))
             })
             .on_click(cx.listener(move |view, _, _, cx| {
                 if view.generation == generation
@@ -997,11 +997,11 @@ impl StoreView {
                     .rounded(px(22.))
                     .p_6()
                     .border_1()
-                    .border_color(palette.tone(0xd9e3f5, 0x3b4e69))
+                    .border_color(palette.tone(0xd9e3f5, 0x414141))
                     .bg(linear_gradient(
                         110.,
-                        linear_color_stop(palette.tone(0xe8ecfe, 0x272d49), 0.),
-                        linear_color_stop(palette.tone(0xeaf4fd, 0x22364e), 1.),
+                        linear_color_stop(palette.tone(0xe8ecfe, 0x303030), 0.),
+                        linear_color_stop(palette.tone(0xeaf4fd, 0x282828), 1.),
                     ))
                     .flex()
                     .items_center()
@@ -1150,9 +1150,9 @@ impl StoreView {
             .child(
                 div()
                     .rounded(px(16.))
-                    .bg(palette.tone(0xf5efe2, 0x292626))
+                    .bg(palette.tone(0xf5efe2, 0x181818))
                     .border_1()
-                    .border_color(palette.tone(0xece3d0, 0x473d38))
+                    .border_color(palette.tone(0xece3d0, 0x414141))
                     .p_4()
                     .flex()
                     .items_center()
@@ -1286,12 +1286,12 @@ fn badge(palette: Palette, text: impl Into<gpui::SharedString>, installed: bool)
             .text_xs()
             .font_weight(FontWeight::MEDIUM)
             .bg(if installed {
-                palette.tone(0xe7f5ed, 0x214338)
+                palette.tone(0xe7f5ed, 0x383838)
             } else {
-                palette.soft_blue()
+                palette.accent_surface()
             })
             .text_color(if installed {
-                palette.tone(0x126849, 0x9be3c4)
+                palette.tone(0x126849, 0xdcdcdc)
             } else {
                 palette.accent()
             })
@@ -1368,7 +1368,7 @@ fn feature_art(palette: Palette, product: Option<&Product>) -> Div {
         .flex_col()
         .gap_2()
         .p_4()
-        .text_color(palette.tone(0x1b2b4c, 0xdce8ff))
+        .text_color(palette.tone(0x1b2b4c, 0xdcdcdc))
         .child(
             div()
                 .text_xs()
@@ -1390,7 +1390,7 @@ fn feature_art(palette: Palette, product: Option<&Product>) -> Div {
                         .gap_2()
                         .rounded(px(7.))
                         .bg(if index == 0 {
-                            palette.soft_blue()
+                            palette.accent_surface()
                         } else {
                             palette.background()
                         })
@@ -1443,7 +1443,7 @@ fn feature_art(palette: Palette, product: Option<&Product>) -> Div {
                 .rounded(px(13.))
                 .bg(palette.surface())
                 .border_1()
-                .border_color(palette.tone(0xcfdcf1, 0x405477))
+                .border_color(palette.tone(0xcfdcf1, 0x414141))
                 .shadow_md()
                 .child(
                     div()
@@ -1453,7 +1453,7 @@ fn feature_art(palette: Palette, product: Option<&Product>) -> Div {
                         .gap_2()
                         .border_b_1()
                         .border_color(palette.border())
-                        .bg(palette.tone(0xf6f8fe, 0x242e3c))
+                        .bg(palette.tone(0xf6f8fe, 0x303030))
                         .px_3()
                         .py_2()
                         .child(
@@ -1711,17 +1711,17 @@ impl PackageMark {
             .take(2)
             .collect();
         let swatches = [
-            (0xe7edff, 0x303c62, 0x4057a2, 0xc5d2ff),
-            (0xdff3ec, 0x244438, 0x286a5b, 0xa7e8cb),
-            (0xeee7ff, 0x3d2f57, 0x69519c, 0xdcc7ff),
-            (0xffecdc, 0x533928, 0x915020, 0xffc795),
-            (0xffe6ed, 0x4c3042, 0x8f4560, 0xfab5cf),
-            (0xdff2fb, 0x244354, 0x24637e, 0xa4e1f9),
+            (0xe7edff, 0x383838, 0x4057a2),
+            (0xdff3ec, 0x414141, 0x286a5b),
+            (0xeee7ff, 0x343434, 0x69519c),
+            (0xffecdc, 0x474747, 0x915020),
+            (0xffe6ed, 0x3b3b3b, 0x8f4560),
+            (0xdff2fb, 0x4a4a4a, 0x24637e),
         ];
         let hash = name.bytes().fold(2166136261u32, |hash, byte| {
             (hash ^ u32::from(byte)).wrapping_mul(16777619)
         });
-        let (tint, tint_dark, ink, ink_dark) = swatches[hash as usize % swatches.len()];
+        let (tint, tint_dark, ink) = swatches[hash as usize % swatches.len()];
         Self {
             initials: if initials.is_empty() {
                 "•".into()
@@ -1729,7 +1729,7 @@ impl PackageMark {
                 initials.into()
             },
             tint: palette.tone(tint, tint_dark),
-            ink: palette.tone(ink, ink_dark),
+            ink: palette.tone(ink, 0xededed),
         }
     }
 
@@ -1746,30 +1746,30 @@ fn kind_tile(palette: Palette, kind: Kind, edge: f32) -> Div {
     let (icon, tint, ink) = match kind {
         Kind::Desktop => (
             IconName::LayoutDashboard,
-            palette.tone(0xe7edff, 0x303c62),
-            palette.tone(0x4057a2, 0xb5c8ff),
+            palette.tone(0xe7edff, 0x414141),
+            palette.tone(0x4057a2, 0xededed),
         ),
         Kind::CommandLine => (
             IconName::SquareTerminal,
-            palette.tone(0xdff3ec, 0x244438),
-            palette.tone(0x286a5b, 0x9de1c4),
+            palette.tone(0xdff3ec, 0x414141),
+            palette.tone(0x286a5b, 0xededed),
         ),
         Kind::Library => (
             IconName::BookOpen,
-            palette.tone(0xeee7ff, 0x3d2f57),
-            palette.tone(0x69519c, 0xd8bcff),
+            palette.tone(0xeee7ff, 0x414141),
+            palette.tone(0x69519c, 0xededed),
         ),
         Kind::Driver => (
             IconName::Settings2,
-            palette.tone(0xffecdc, 0x533928),
-            palette.tone(0x915020, 0xffc795),
+            palette.tone(0xffecdc, 0x414141),
+            palette.tone(0x915020, 0xededed),
         ),
         Kind::Runtime | Kind::Sdk => (
             IconName::Frame,
-            palette.tone(0xffe6ed, 0x4c3042),
-            palette.tone(0x8f4560, 0xfab5cf),
+            palette.tone(0xffe6ed, 0x414141),
+            palette.tone(0x8f4560, 0xededed),
         ),
-        Kind::Package => (IconName::Inbox, palette.soft_blue(), palette.accent()),
+        Kind::Package => (IconName::Inbox, palette.accent_surface(), palette.accent()),
     };
     tile(edge, tint)
         .text_color(ink)
