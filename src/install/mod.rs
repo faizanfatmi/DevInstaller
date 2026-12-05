@@ -122,6 +122,16 @@ struct Receipt {
     removing: bool,
 }
 
+struct TransactionLock(File);
+
+impl Drop for TransactionLock {
+    fn drop(&mut self) {
+        // Release the lock even when a concurrently spawned child briefly
+        // inherits the open file description before exec.
+        let _ = self.0.unlock();
+    }
+}
+
 impl Store {
     pub fn open() -> Result<Self> {
         let dirs = directories::ProjectDirs::from("io", "DevInstaller", "DevInstaller")
@@ -160,7 +170,7 @@ impl Store {
         Ok(db)
     }
 
-    fn lock(&self) -> Result<File> {
+    fn lock(&self) -> Result<TransactionLock> {
         let lock = File::options()
             .read(true)
             .write(true)
@@ -169,7 +179,7 @@ impl Store {
             .open(self.root.join("transactions.lock"))?;
         lock.try_lock()
             .context("Another DevInstaller transaction is active")?;
-        Ok(lock)
+        Ok(TransactionLock(lock))
     }
 
     pub fn search(&self, query: &str) -> Snapshot {
@@ -183,7 +193,9 @@ impl Store {
         // Explore starts with useful examples. All provider results are accessible
         // through search, without enumerating every system package at startup.
         let terms = if query.is_empty() {
-            vec!["vlc", "gimp", "jq", "neovim"]
+            vec![
+                "gimp", "vlc", "firefox", "blender", "inkscape", "neovim", "jq", "git",
+            ]
         } else {
             vec![query]
         };
@@ -196,11 +208,28 @@ impl Store {
                     (
                         provider.label(),
                         scope.spawn(move || {
-                            let mut offers = Vec::new();
-                            for term in terms {
-                                offers.extend(provider.search(term)?);
+                            if query.is_empty() && provider.backend == Backend::Flatpak {
+                                // Query the remote index once for all Explore recommendations.
+                                return Ok(provider
+                                    .search("")?
+                                    .into_iter()
+                                    .filter(|offer| terms.iter().any(|term| offer.matches(term)))
+                                    .collect());
                             }
-                            Ok::<_, anyhow::Error>(offers)
+                            let mut offers = Vec::new();
+                            let mut error = None;
+                            for term in terms {
+                                match provider.search(term) {
+                                    Ok(found) => offers.extend(found),
+                                    Err(failure) => error = Some(failure),
+                                }
+                            }
+                            if offers.is_empty()
+                                && let Some(error) = error
+                            {
+                                return Err(error);
+                            }
+                            Ok(offers)
                         }),
                     )
                 })

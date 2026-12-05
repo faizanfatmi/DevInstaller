@@ -93,35 +93,35 @@ impl Provider for SystemProvider {
     }
 
     fn search(&self, query: &str) -> Result<Vec<Offer>> {
-        if self.backend <= Backend::Zypper {
+        let mut offers = if self.backend <= Backend::Zypper {
             let mut offers = self.linux_search(query)?;
             appstream::enrich(self, query, &mut offers);
-            Ok(offers)
+            offers
         } else {
-            let mut offers = self.desktop_search(query)?;
-            if self.backend == Backend::Flatpak {
-                for offer in &mut offers {
-                    appstream::enrich_flatpak(offer);
-                }
-            }
-            Ok(offers)
-        }
+            self.desktop_search(query)?
+        };
+        appstream::populate_icons(&mut offers);
+        Ok(offers)
     }
 
     fn installed(&self) -> Result<Vec<Offer>> {
-        if self.backend <= Backend::Zypper {
-            self.linux_installed()
+        let mut offers = if self.backend <= Backend::Zypper {
+            self.linux_installed()?
         } else {
-            self.desktop_installed()
-        }
+            self.desktop_installed()?
+        };
+        appstream::populate_icons(&mut offers);
+        Ok(offers)
     }
 
     fn updates(&self) -> Result<Vec<Update>> {
-        if self.backend <= Backend::Zypper {
-            self.linux_updates()
+        let mut updates = if self.backend <= Backend::Zypper {
+            self.linux_updates()?
         } else {
-            self.desktop_updates()
-        }
+            self.desktop_updates()?
+        };
+        appstream::populate_icons(updates.iter_mut().map(|update| &mut update.installed));
+        Ok(updates)
     }
 
     fn apply(&self, key: &Key, operation: Operation, log: &Log<'_>) -> Result<()> {

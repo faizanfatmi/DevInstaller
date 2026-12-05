@@ -152,6 +152,120 @@
           "id": "jq"
         }
       ]
+    },
+    {
+      "id": "org.mozilla.firefox",
+      "sources": [
+        {
+          "backend": "package-kit",
+          "id": "firefox"
+        },
+        {
+          "backend": "apt",
+          "id": "firefox"
+        },
+        {
+          "backend": "dnf",
+          "id": "firefox"
+        },
+        {
+          "backend": "pacman",
+          "id": "firefox"
+        },
+        {
+          "backend": "zypper",
+          "id": "firefox"
+        },
+        {
+          "backend": "chocolatey",
+          "id": "firefox"
+        },
+        {
+          "backend": "win-get",
+          "id": "Mozilla.Firefox"
+        },
+        {
+          "backend": "homebrew",
+          "id": "firefox",
+          "origin": "Cask"
+        }
+      ]
+    },
+    {
+      "id": "org.blender.Blender",
+      "sources": [
+        {
+          "backend": "package-kit",
+          "id": "blender"
+        },
+        {
+          "backend": "apt",
+          "id": "blender"
+        },
+        {
+          "backend": "dnf",
+          "id": "blender"
+        },
+        {
+          "backend": "pacman",
+          "id": "blender"
+        },
+        {
+          "backend": "zypper",
+          "id": "blender"
+        },
+        {
+          "backend": "chocolatey",
+          "id": "blender"
+        },
+        {
+          "backend": "win-get",
+          "id": "BlenderFoundation.Blender"
+        },
+        {
+          "backend": "homebrew",
+          "id": "blender",
+          "origin": "Cask"
+        }
+      ]
+    },
+    {
+      "id": "org.inkscape.Inkscape",
+      "sources": [
+        {
+          "backend": "package-kit",
+          "id": "inkscape"
+        },
+        {
+          "backend": "apt",
+          "id": "inkscape"
+        },
+        {
+          "backend": "dnf",
+          "id": "inkscape"
+        },
+        {
+          "backend": "pacman",
+          "id": "inkscape"
+        },
+        {
+          "backend": "zypper",
+          "id": "inkscape"
+        },
+        {
+          "backend": "chocolatey",
+          "id": "inkscape"
+        },
+        {
+          "backend": "win-get",
+          "id": "Inkscape.Inkscape"
+        },
+        {
+          "backend": "homebrew",
+          "id": "inkscape",
+          "origin": "Cask"
+        }
+      ]
     }
   ],
   "recipes": [

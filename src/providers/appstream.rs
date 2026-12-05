@@ -212,3 +212,131 @@ fn enrich_offer(offer: &mut Offer, metadata: &BTreeMap<String, Component>) {
             })
     });
 }
+
+pub(super) fn populate_icons<'a>(offers: impl IntoIterator<Item = &'a mut Offer>) {
+    if !cfg!(target_os = "linux") {
+        return;
+    }
+    let mut local = None;
+    for offer in offers {
+        if offer.icon.is_some() {
+            continue;
+        }
+        if offer.key.backend == crate::catalog::Backend::Flatpak {
+            enrich_flatpak(offer);
+        }
+        if offer.icon.is_none() {
+            offer.icon = local.get_or_insert_with(LocalIcons::load).find(offer);
+        }
+    }
+}
+
+#[derive(Default)]
+struct LocalIcons {
+    images: BTreeMap<String, PathBuf>,
+    desktop: BTreeMap<String, String>,
+}
+
+impl LocalIcons {
+    fn load() -> Self {
+        let mut roots = Vec::new();
+        if let Some(dirs) = directories::BaseDirs::new() {
+            roots.push(dirs.data_dir().to_path_buf());
+        }
+        let system = std::env::var_os("XDG_DATA_DIRS")
+            .filter(|dirs| !dirs.is_empty())
+            .unwrap_or_else(|| "/usr/local/share:/usr/share".into());
+        roots.extend(std::env::split_paths(&system).filter(|path| path.is_absolute()));
+
+        let mut index = Self::default();
+        for root in roots {
+            for folder in [
+                "icons/hicolor/scalable/apps",
+                "icons/hicolor/256x256/apps",
+                "icons/hicolor/128x128/apps",
+                "icons/hicolor/64x64/apps",
+                "icons/hicolor/48x48/apps",
+                "pixmaps",
+            ] {
+                for entry in std::fs::read_dir(root.join(folder))
+                    .into_iter()
+                    .flatten()
+                    .flatten()
+                {
+                    let path = entry.path();
+                    if let Some(stem) = path.file_stem().and_then(|name| name.to_str())
+                        && matches!(
+                            path.extension().and_then(|ext| ext.to_str()),
+                            Some("png" | "svg" | "webp" | "ico")
+                        )
+                    {
+                        index.images.entry(stem.to_owned()).or_insert(path);
+                    }
+                }
+            }
+            for entry in std::fs::read_dir(root.join("applications"))
+                .into_iter()
+                .flatten()
+                .flatten()
+            {
+                let path = entry.path();
+                if path.extension().is_none_or(|ext| ext != "desktop") {
+                    continue;
+                }
+                let Some(stem) = path.file_stem().and_then(|name| name.to_str()) else {
+                    continue;
+                };
+                if let Ok(contents) = std::fs::read_to_string(&path)
+                    && let Some(icon) = desktop_icon_name(&contents)
+                {
+                    index
+                        .desktop
+                        .entry(stem.into())
+                        .or_insert_with(|| icon.to_owned());
+                }
+            }
+        }
+        index
+    }
+
+    fn find(&self, offer: &Offer) -> Option<PathBuf> {
+        [offer.component.as_deref(), Some(offer.key.native_name())]
+            .into_iter()
+            .flatten()
+            .find_map(|name| {
+                let reference = self.desktop.get(name).map_or(name, String::as_str);
+                let path = Path::new(reference);
+                if path.is_absolute() && path.is_file() {
+                    return Some(path.to_path_buf());
+                }
+                self.images
+                    .get(reference)
+                    .or_else(|| self.images.get(name))
+                    .cloned()
+            })
+    }
+}
+
+fn desktop_icon_name(contents: &str) -> Option<&str> {
+    contents
+        .lines()
+        .skip_while(|line| line.trim() != "[Desktop Entry]")
+        .skip(1)
+        .take_while(|line| !line.trim_start().starts_with('['))
+        .find_map(|line| line.trim().strip_prefix("Icon="))
+        .filter(|icon| !icon.is_empty())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::desktop_icon_name;
+
+    #[test]
+    fn uses_the_app_icon_and_ignores_desktop_action_icons() {
+        let entry =
+            "[Desktop Entry]\nName=Example\nIcon=example\n[Desktop Action Edit]\nIcon=edit\n";
+        assert_eq!(desktop_icon_name(entry), Some("example"));
+        let action_only = "[Desktop Entry]\nName=Example\n[Desktop Action Edit]\nIcon=edit\n";
+        assert_eq!(desktop_icon_name(action_only), None);
+    }
+}
