@@ -1,0 +1,106 @@
+name: DevInstaller
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: ${{ matrix.name }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Linux x86_64
+            os: ubuntu-22.04
+            artifact: linux-x86_64
+          - name: Windows x86_64
+            os: windows-2025
+            artifact: windows-x86_64
+          - name: macOS Apple Silicon
+            os: macos-15
+            artifact: macos-arm64
+          - name: macOS Intel
+            os: macos-15-intel
+            artifact: macos-x86_64
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 55
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install the pinned Rust toolchain
+        run: rustup show
+      - name: Install Linux build dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang libfontconfig1-dev libssl-dev libwayland-dev libx11-xcb-dev libxkbcommon-dev libxkbcommon-x11-dev libvulkan-dev
+      - name: Check formatting
+        if: runner.os == 'Linux'
+        run: cargo fmt --all -- --check
+      - name: Test
+        run: cargo test --locked --lib
+      - name: Build
+        run: cargo build --locked --release
+      - name: Package Linux AppImage
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          install -Dm644 logo.png /tmp/io.devinstaller.DevInstaller.png
+          curl --fail --show-error --location --retry 3 \
+            https://github.com/linuxdeploy/linuxdeploy/releases/download/1-alpha-20251107-1/linuxdeploy-x86_64.AppImage \
+            -o /tmp/linuxdeploy.AppImage
+          echo "c20cd71e3a4e3b80c3483cef793cda3f4e990aca14014d23c544ca3ce1270b4d  /tmp/linuxdeploy.AppImage" | sha256sum -c -
+          chmod +x /tmp/linuxdeploy.AppImage
+          cd dist
+          APPIMAGE_EXTRACT_AND_RUN=1 OUTPUT=DevInstaller-x86_64.AppImage /tmp/linuxdeploy.AppImage \
+            --appdir AppDir \
+            --executable ../target/release/devinstaller \
+            --desktop-file ../packaging/io.devinstaller.DevInstaller.desktop \
+            --icon-file /tmp/io.devinstaller.DevInstaller.png \
+            --output appimage
+          test -x DevInstaller-x86_64.AppImage
+      - name: Package Windows executable
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Path dist, dist/DevInstaller
+          Copy-Item target/release/devinstaller.exe dist/DevInstaller/DevInstaller.exe
+          Copy-Item LICENSE, README.md dist/DevInstaller
+          Compress-Archive -Path dist/DevInstaller -DestinationPath dist/DevInstaller-x86_64.zip
+      - name: Package macOS disk image
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          set -euo pipefail
+          bundle=dist/image/DevInstaller.app/Contents
+          mkdir -p "$bundle/MacOS" "$bundle/Resources" dist/DevInstaller.iconset
+          cp target/release/devinstaller "$bundle/MacOS/"
+          cp packaging/Info.plist "$bundle/"
+          for side in 16 32 128 256 512; do
+            sips -z "$side" "$side" logo.png --out "dist/DevInstaller.iconset/icon_${side}x${side}.png"
+            sips -z "$((side * 2))" "$((side * 2))" logo.png --out "dist/DevInstaller.iconset/icon_${side}x${side}@2x.png"
+          done
+          iconutil -c icns dist/DevInstaller.iconset -o "$bundle/Resources/DevInstaller.icns"
+          cp LICENSE "$bundle/Resources/"
+          codesign --force --sign - dist/image/DevInstaller.app
+          ln -s /Applications dist/image/Applications
+          hdiutil create -volname DevInstaller -srcfolder dist/image -format UDZO "dist/DevInstaller-$(uname -m).dmg"
+      - name: Upload package
+        uses: actions/upload-artifact@v4
+        with:
+          name: devinstaller-${{ matrix.artifact }}
+          path: |
+            dist/*.AppImage
+            dist/*.dmg
+            dist/*.zip
+          if-no-files-found: error

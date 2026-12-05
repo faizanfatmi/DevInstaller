@@ -1,7 +1,30 @@
 # DevInstaller
 
-A cross-platform software store for desktop apps, command-line tools, libraries, SDKs, runtimes, and drivers.
+<img src="logo.png" width="64" height="64" alt="DevInstaller logo">
 
-DevInstaller is being rebuilt in Rust with GPUI. Project code forbids unsafe Rust. Build from the repository with `cargo build --locked`.
+DevInstaller brings desktop apps, command-line tools, libraries, SDKs, runtimes, and drivers into one searchable desktop store. Choose an install source from the product’s dropdown when it has several compatible sources. The Installed and Updates pages manage each installation through its original source.
 
-See [LICENSE](LICENSE) for the GPLv3 license.
+| Platform | Configured software sources | Local installers |
+| --- | --- | --- |
+| Linux | APT, DNF, pacman, Zypper, PackageKit, Flatpak, AppStream metadata, and bundled AppImage or direct-download recipes | AppImages, portable binaries, and shell scripts |
+| Windows | WinGet, Chocolatey, and bundled downloads | Portable executables, EXE, MSI, BAT, CMD, and PowerShell scripts |
+| macOS | Homebrew formulae and casks, plus bundled downloads | Portable binaries, APP bundles, DMG files containing an app bundle, PKG, and shell scripts |
+
+The app detects tools available on the current machine. Linux systems with an unsupported native package manager can still use compatible portable sources and configured Flatpak remotes. Native system packages use normal package-manager privileges and restrictions. On Arch, pacman applies updates as a full system upgrade.
+
+DevInstaller verifies the SHA-256 digest of curated downloads. Portable files installed through DevInstaller can be removed from Installed. One-off scripts and graphical installers may only provide an execution record. Install from file previews the interpreter and privilege level before running an installer.
+
+DevInstaller adds the directory for its managed Windows command-line executables to the user PATH when needed. Open a new terminal after a change. WinGet, Chocolatey, and external installers manage their own PATH changes. On Linux and macOS, managed commands are placed in the user’s executable directory, usually `~/.local/bin`.
+
+## Build
+
+The `rust-toolchain.toml` file pins Rust. Linux builds also need Clang, fontconfig, Wayland, X11, xkbcommon, and Vulkan development packages. Use the MSVC toolchain on Windows and Xcode on macOS.
+
+```sh
+cargo run --locked
+cargo test --locked --lib --no-default-features
+```
+
+GitHub Actions runs native builds and publishes AppImage, Windows ZIP, and macOS DMG workflow artifacts. The current macOS bundle is ad-hoc signed. Rust code in this repository forbids unsafe code. GPUI and other dependencies handle platform APIs behind their own interfaces.
+
+Licensed under [GPLv3](LICENSE).
