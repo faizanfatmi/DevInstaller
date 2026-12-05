@@ -594,10 +594,19 @@ impl StoreView {
     fn library_page(&self, cx: &Context<Self>) -> impl IntoElement {
         let palette = Palette::current(cx);
         let updates = self.page == Page::Updates;
-        let title = if updates {
-            format!("{} available updates", self.filtered_updates().count())
-        } else {
-            format!("{} installed packages", self.filtered_installed().count())
+        let title = match (updates, self.library_query.is_empty()) {
+            (true, true) => format!("{} available updates", self.snapshot.updates.len()),
+            (true, false) => format!(
+                "{} of {} updates",
+                self.filtered_updates().count(),
+                self.snapshot.updates.len()
+            ),
+            (false, true) => format!("{} installed packages", self.snapshot.products.len()),
+            (false, false) => format!(
+                "{} of {} installed packages",
+                self.filtered_installed().count(),
+                self.snapshot.products.len()
+            ),
         };
         div()
             .w_full()

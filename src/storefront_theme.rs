@@ -52,6 +52,7 @@ pub(super) fn apply(window: &mut Window, cx: &mut App) {
     let theme = Theme::global_mut(cx);
     theme.colors.background = palette.surface().into();
     theme.colors.foreground = palette.text().into();
+    theme.colors.muted_foreground = palette.muted().into();
     theme.colors.border = palette.border().into();
     theme.colors.input = palette.border().into();
     theme.colors.ring = palette.accent().into();
