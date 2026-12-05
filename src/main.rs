@@ -8,6 +8,7 @@ use std::{
     borrow::Cow,
     collections::{BTreeMap, BTreeSet, VecDeque},
     path::PathBuf,
+    rc::Rc,
     sync::{Arc, Mutex, mpsc},
     time::{Duration, Instant},
 };
@@ -107,6 +108,36 @@ struct ScrollMotion {
     target: Pixels,
 }
 
+#[derive(Default)]
+struct InstalledPackages {
+    exact: BTreeSet<Key>,
+    any_origin: BTreeMap<Backend, BTreeSet<String>>,
+}
+
+impl InstalledPackages {
+    fn new(exact: BTreeSet<Key>) -> Self {
+        let mut any_origin = BTreeMap::<Backend, BTreeSet<String>>::new();
+        for key in &exact {
+            if key.origin.is_empty() || matches!(key.backend, Backend::WinGet | Backend::PackageKit)
+            {
+                any_origin
+                    .entry(key.backend)
+                    .or_default()
+                    .insert(key.id.clone());
+            }
+        }
+        Self { exact, any_origin }
+    }
+
+    fn contains(&self, choice: &Key) -> bool {
+        self.exact.contains(choice)
+            || self
+                .any_origin
+                .get(&choice.backend)
+                .is_some_and(|ids| ids.contains(&choice.id))
+    }
+}
+
 struct StoreView {
     store: Option<Arc<Store>>,
     input: Entity<InputState>,
@@ -114,6 +145,8 @@ struct StoreView {
     _input_events: [Subscription; 2],
     page: Page,
     browse_scroll: ListState,
+    browse_results: Rc<[usize]>,
+    featured_results: Vec<usize>,
     detail_scroll: ScrollHandle,
     scroll_motion: Option<ScrollMotion>,
     query: String,
@@ -123,7 +156,7 @@ struct StoreView {
     screenshot_index: usize,
     filter: Option<Kind>,
     selected: BTreeMap<Identity, Key>,
-    installed: BTreeSet<Key>,
+    installed: InstalledPackages,
     removable: BTreeSet<Key>,
     snapshot: Snapshot,
     generation: u64,
@@ -149,8 +182,10 @@ impl StoreView {
         let library_events =
             cx.subscribe_in(&library_input, window, |view, field, event, _, cx| {
                 if matches!(event, InputEvent::Change) {
-                    view.library_query = field.read(cx).value().trim().to_owned();
+                    view.library_query = field.read(cx).value().trim().to_lowercase();
                     view.visible = PAGE_SIZE;
+                    view.reset_scroll();
+                    view.refresh_browse_results();
                     cx.notify();
                 }
             });
@@ -160,7 +195,9 @@ impl StoreView {
             library_input,
             _input_events: [input_events, library_events],
             page: Page::Explore,
-            browse_scroll: ListState::new(0, ListAlignment::Top, px(96.)),
+            browse_scroll: ListState::new(0, ListAlignment::Top, px(48.)),
+            browse_results: Rc::default(),
+            featured_results: Vec::new(),
             detail_scroll: ScrollHandle::new(),
             scroll_motion: None,
             query: String::new(),
@@ -170,7 +207,7 @@ impl StoreView {
             screenshot_index: 0,
             filter: None,
             selected: BTreeMap::new(),
-            installed: BTreeSet::new(),
+            installed: InstalledPackages::default(),
             removable: BTreeSet::new(),
             snapshot: Snapshot::default(),
             generation: 0,
@@ -232,6 +269,8 @@ impl StoreView {
         self.visible = PAGE_SIZE;
         self.filter = None;
         self.snapshot = Snapshot::default();
+        self.browse_results = Rc::default();
+        self.featured_results.clear();
         cx.notify();
         self.load(cx);
     }
@@ -276,7 +315,7 @@ impl StoreView {
                     } else {
                         BTreeSet::new()
                     };
-                    (snapshot, installed, removable)
+                    (snapshot, InstalledPackages::new(installed), removable)
                 })
                 .await;
             let _ = weak.update(cx, |view, cx| {
@@ -290,6 +329,8 @@ impl StoreView {
                         *details = product.clone();
                     }
                     view.snapshot = snapshot;
+                    view.refresh_browse_results();
+                    view.refresh_featured_results();
                     view.installed = installed;
                     view.removable = removable;
                     view.loading = false;
@@ -690,6 +731,30 @@ impl Render for StoreView {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn installed_badges_match_origins_by_backend() {
+        let mut flatpak = Key::new(Backend::Flatpak, "org.example.App");
+        flatpak.origin = "flathub".to_owned();
+        let mut winget = Key::new(Backend::WinGet, "Example.App");
+        winget.origin = "winget".to_owned();
+        let apt = Key::new(Backend::Apt, "example");
+        let installed = InstalledPackages::new(BTreeSet::from([
+            flatpak.clone(),
+            winget.clone(),
+            apt.clone(),
+        ]));
+
+        assert!(installed.contains(&flatpak));
+        flatpak.origin = "other-remote".to_owned();
+        assert!(!installed.contains(&flatpak));
+        winget.origin = "other-source".to_owned();
+        assert!(installed.contains(&winget));
+        let mut apt_origin = apt;
+        apt_origin.origin = "repository".to_owned();
+        assert!(installed.contains(&apt_origin));
+        assert!(!installed.contains(&Key::new(Backend::Dnf, "example")));
+    }
 
     #[test]
     fn interface_icons_are_embedded_in_debug_builds() {

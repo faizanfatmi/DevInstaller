@@ -16,7 +16,13 @@ workspace = true
 
 [features]
 default = ["desktop"]
-desktop = ["dep:gpui", "dep:gpui-component", "dep:gpui-component-assets", "dep:rust-embed"]
+desktop = [
+    "dep:cosmic-text",
+    "dep:gpui",
+    "dep:gpui-component",
+    "dep:gpui-component-assets",
+    "dep:rust-embed",
+]
 
 [[bin]]
 name = "devinstaller"
@@ -40,6 +46,8 @@ tempfile = "3"
 ureq = "3"
 
 [target.'cfg(target_os = "linux")'.dependencies]
+# Keep shaped text reusable across frames in GPUI's Linux text engine.
+cosmic-text = { version = "0.14", default-features = false, features = ["shape-run-cache"], optional = true }
 zbus = "5.19"
 
 [target.'cfg(windows)'.dependencies]
@@ -48,3 +56,28 @@ dunce = "1"
 
 [profile.dev]
 debug = 0
+
+# Keep layout and text rendering responsive when launching with cargo run.
+[profile.dev.package.gpui]
+opt-level = 2
+
+[profile.dev.package.gpui-component]
+opt-level = 2
+
+[profile.dev.package.taffy]
+opt-level = 2
+
+[profile.dev.package.cosmic-text]
+opt-level = 2
+
+[profile.dev.package.rustybuzz]
+opt-level = 3
+
+[profile.dev.package.swash]
+opt-level = 2
+
+[profile.dev.package.skrifa]
+opt-level = 2
+
+[profile.dev.package.read-fonts]
+opt-level = 2

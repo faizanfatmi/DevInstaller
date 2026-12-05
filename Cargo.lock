@@ -1326,6 +1326,7 @@ name = "devinstaller"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "cosmic-text",
  "directories",
  "dunce",
  "gpui",

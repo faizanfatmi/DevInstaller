@@ -14,14 +14,14 @@ use gpui_component::{
 };
 
 use super::{
-    Backend, Context, Identity, Key, Kind, Operation, PAGE_SIZE, Page, Palette, Pending, StoreView,
+    Context, Identity, Key, Kind, Operation, PAGE_SIZE, Page, Palette, Pending, StoreView,
 };
 
 const CONTENT_WIDTH: f32 = 1184.;
 
-enum BrowserRow {
+enum BrowserRow<'a> {
     Header,
-    Catalog(Vec<usize>),
+    Catalog(&'a [usize]),
     Installed(usize),
     Update(usize),
     Message(&'static str, IconName),
@@ -78,6 +78,7 @@ impl StoreView {
     }
 
     fn browse_list(&self, width: Pixels, cx: &Context<Self>) -> impl IntoElement {
+        let page = self.page;
         let columns = if width >= px(1100.) {
             4
         } else if width >= px(880.) {
@@ -85,62 +86,65 @@ impl StoreView {
         } else {
             2
         };
-        let mut rows = vec![BrowserRow::Header];
-        let mut total = 0;
-        if self.loading {
-            let label = if matches!(self.page, Page::Installed | Page::Updates) {
-                "Loading library…"
-            } else {
-                "Loading software…"
-            };
-            rows.push(BrowserRow::Message(label, IconName::LoaderCircle));
+        let catalog = matches!(page, Page::Explore | Page::Search);
+        let results = self.browse_results.clone();
+        let total = if self.loading { 0 } else { results.len() };
+        let shown = total.min(self.visible);
+        let result_rows = if catalog {
+            shown.div_ceil(columns)
         } else {
-            let results: Vec<_> = match self.page {
-                Page::Explore | Page::Search => self.catalog_indices(),
-                Page::Installed => self.filtered_installed().map(|(index, _)| index).collect(),
-                Page::Updates => self.filtered_updates().map(|(index, _)| index).collect(),
-            };
-            total = results.len();
-            let shown = &results[..total.min(self.visible)];
-            if shown.is_empty() {
-                let (label, icon) = match self.page {
-                    Page::Explore | Page::Search => ("No matching software", IconName::Search),
-                    Page::Installed => ("No matching installations", IconName::Inbox),
-                    Page::Updates if self.library_query.is_empty() => {
-                        ("No updates found", IconName::CircleCheck)
-                    }
-                    Page::Updates => ("No matching updates", IconName::Search),
-                };
-                rows.push(BrowserRow::Message(label, icon));
+            shown
+        };
+        let count = 1 + result_rows.max(1) + usize::from(shown < total);
+        let empty = if shown > 0 {
+            None
+        } else if self.loading {
+            let label = if catalog {
+                "Loading software…"
             } else {
-                match self.page {
-                    Page::Explore | Page::Search => rows.extend(
-                        shown
-                            .chunks(columns)
-                            .map(|row| BrowserRow::Catalog(row.to_vec())),
-                    ),
-                    Page::Installed => {
-                        rows.extend(shown.iter().copied().map(BrowserRow::Installed))
-                    }
-                    Page::Updates => rows.extend(shown.iter().copied().map(BrowserRow::Update)),
+                "Loading library…"
+            };
+            Some((label, IconName::LoaderCircle))
+        } else {
+            Some(match page {
+                Page::Explore | Page::Search => ("No matching software", IconName::Search),
+                Page::Installed => ("No matching installations", IconName::Inbox),
+                Page::Updates if self.library_query.is_empty() => {
+                    ("No updates found", IconName::CircleCheck)
                 }
-                if shown.len() < total {
-                    rows.push(BrowserRow::More);
-                }
-            }
-        }
+                Page::Updates => ("No matching updates", IconName::Search),
+            })
+        };
 
         let old_count = self.browse_scroll.item_count();
-        if old_count > 2 && rows.len() > old_count {
+        if old_count > 2 && count > old_count {
             self.browse_scroll
-                .splice(old_count - 1..old_count, rows.len() - old_count + 1);
-        } else if old_count != rows.len() {
-            self.browse_scroll.reset(rows.len());
+                .splice(old_count - 1..old_count, count - old_count + 1);
+        } else if old_count != count {
+            self.browse_scroll.reset(count);
         }
+
         let weak = cx.weak_entity();
         list(self.browse_scroll.clone(), move |index, _, cx| {
+            let row = if index == 0 {
+                BrowserRow::Header
+            } else if let Some((label, icon)) = &empty {
+                BrowserRow::Message(label, icon.clone())
+            } else if index > result_rows {
+                BrowserRow::More
+            } else {
+                let offset = index - 1;
+                match page {
+                    Page::Explore | Page::Search => {
+                        let start = offset * columns;
+                        BrowserRow::Catalog(&results[start..(start + columns).min(shown)])
+                    }
+                    Page::Installed => BrowserRow::Installed(results[offset]),
+                    Page::Updates => BrowserRow::Update(results[offset]),
+                }
+            };
             weak.update(cx, |view, cx| {
-                view.browser_row(&rows[index], total, width, columns as u16, cx)
+                view.browser_row(row, total, width, columns, cx)
             })
             .unwrap_or_else(|_| div().into_any_element())
         })
@@ -149,42 +153,67 @@ impl StoreView {
         .min_h_0()
     }
 
+    pub(super) fn refresh_browse_results(&mut self) {
+        let indices = match self.page {
+            Page::Explore | Page::Search => self.catalog_indices(),
+            Page::Installed => self.filtered_installed().map(|(index, _)| index).collect(),
+            Page::Updates => self.filtered_updates().map(|(index, _)| index).collect(),
+        };
+        self.browse_results = indices.into();
+    }
+
+    pub(super) fn refresh_featured_results(&mut self) {
+        self.featured_results = self
+            .snapshot
+            .products
+            .iter()
+            .enumerate()
+            .filter_map(|(index, product)| is_featured(product).then_some(index))
+            .collect();
+        self.featured_results
+            .sort_by_cached_key(|&index| discovery_priority(&self.snapshot.products[index]));
+    }
+
     fn browser_row(
         &self,
-        row: &BrowserRow,
+        row: BrowserRow<'_>,
         total: usize,
         width: Pixels,
-        columns: u16,
+        columns: usize,
         cx: &Context<Self>,
     ) -> AnyElement {
         let is_library = matches!(self.page, Page::Installed | Page::Updates);
         let palette = Palette::current(cx);
         let max_width = if is_library { 838. } else { CONTENT_WIDTH };
+        let is_header = matches!(row, BrowserRow::Header);
         let content = match row {
             BrowserRow::Header if is_library => self.library_header(total, cx).into_any_element(),
             BrowserRow::Header => self.catalog_header(width, total, cx).into_any_element(),
             BrowserRow::Catalog(indices) => div()
-                .grid()
-                .grid_cols(columns)
+                .flex()
                 .gap_3()
-                .children(indices.iter().filter_map(|&index| {
-                    self.snapshot
-                        .products
-                        .get(index)
-                        .map(|product| self.catalog_card(product, index, cx))
+                .children((0..columns).map(|column| {
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .when_some(indices.get(column), |slot, &index| {
+                            if let Some(product) = self.snapshot.products.get(index) {
+                                slot.child(self.catalog_card(product, index, cx))
+                            } else {
+                                slot
+                            }
+                        })
                 }))
                 .into_any_element(),
-            BrowserRow::Installed(index) => self.snapshot.products.get(*index).map_or_else(
+            BrowserRow::Installed(index) => self.snapshot.products.get(index).map_or_else(
                 || div().into_any_element(),
-                |product| self.installed_row(*index, product, cx),
+                |product| self.installed_row(index, product, cx),
             ),
-            BrowserRow::Update(index) => self.snapshot.updates.get(*index).map_or_else(
+            BrowserRow::Update(index) => self.snapshot.updates.get(index).map_or_else(
                 || div().into_any_element(),
-                |update| self.update_row(*index, update, cx),
+                |update| self.update_row(index, update, cx),
             ),
-            BrowserRow::Message(label, icon) => {
-                empty(palette, label, icon.clone()).into_any_element()
-            }
+            BrowserRow::Message(label, icon) => empty(palette, label, icon).into_any_element(),
             BrowserRow::More => show_more(cx).into_any_element(),
         };
         // A full-width list item with its content centered at the reading width.
@@ -192,7 +221,7 @@ impl StoreView {
             .w_full()
             .child(
                 content_column(max_width)
-                    .when(matches!(row, BrowserRow::Header), |column| column.pt_6())
+                    .when(is_header, |column| column.pt_6())
                     .pb_3()
                     .child(content),
             )
@@ -332,7 +361,7 @@ impl StoreView {
             .map(|(index, _)| index)
             .collect();
         if self.page == Page::Explore {
-            indices.sort_by_key(|&index| discovery_priority(&self.snapshot.products[index]));
+            indices.sort_by_cached_key(|&index| discovery_priority(&self.snapshot.products[index]));
         }
         indices
     }
@@ -340,16 +369,10 @@ impl StoreView {
     fn catalog_header(&self, width: Pixels, total: usize, cx: &Context<Self>) -> impl IntoElement {
         let palette = Palette::current(cx);
         let explore = self.page == Page::Explore;
-        let mut featured: Vec<_> = self
-            .snapshot
-            .products
-            .iter()
-            .filter(|product| is_featured(product))
-            .collect();
-        featured.sort_by_key(|product| discovery_priority(product));
-        let featured = featured
-            .get(self.featured_index % featured.len().max(1))
-            .copied();
+        let featured = self
+            .featured_results
+            .get(self.featured_index % self.featured_results.len().max(1))
+            .and_then(|&index| self.snapshot.products.get(index));
         div()
             .flex()
             .flex_col()
@@ -440,6 +463,7 @@ impl StoreView {
                     .on_click(cx.listener(move |view, _, _, cx| {
                         view.filter = filter;
                         view.reset_scroll();
+                        view.refresh_browse_results();
                         view.visible = PAGE_SIZE;
                         cx.notify();
                     }))
@@ -584,11 +608,7 @@ impl StoreView {
     }
 
     fn feature_count(&self) -> usize {
-        self.snapshot
-            .products
-            .iter()
-            .filter(|product| is_featured(product))
-            .count()
+        self.featured_results.len()
     }
 
     fn open_details(&mut self, product: Product, cx: &mut Context<Self>) {
@@ -605,8 +625,7 @@ impl StoreView {
         cx: &Context<Self>,
     ) -> impl IntoElement {
         let palette = Palette::current(cx);
-        let detail = product.clone();
-        let card_detail = detail.clone();
+        let generation = self.generation;
         let installed = product
             .offers
             .iter()
@@ -614,11 +633,20 @@ impl StoreView {
         surface(palette)
             .id(("catalog-card", index))
             .cursor_pointer()
+            .focusable()
+            .tab_stop(true)
+            .focus(|card| card.border_color(palette.accent()))
             .hover(|card| {
                 card.border_color(palette.tone(0xb1c7ea, 0x59709a))
                     .bg(palette.tone(0xfbfcff, 0x242e3d))
             })
-            .on_click(cx.listener(move |view, _, _, cx| view.open_details(card_detail.clone(), cx)))
+            .on_click(cx.listener(move |view, _, _, cx| {
+                if view.generation == generation
+                    && let Some(product) = view.snapshot.products.get(index)
+                {
+                    view.open_details(product.clone(), cx);
+                }
+            }))
             .min_w_0()
             .min_h(px(102.))
             .p_3()
@@ -634,17 +662,10 @@ impl StoreView {
                     .flex_col()
                     .gap_1()
                     .child(
-                        Button::new("open-software")
-                            .ghost()
-                            .compact()
-                            .label(product_name(product).to_owned())
-                            .max_w_full()
-                            .overflow_hidden()
-                            .justify_start()
-                            .px_0()
-                            .on_click(cx.listener(move |view, _, _, cx| {
-                                view.open_details(detail.clone(), cx)
-                            })),
+                        div()
+                            .truncate()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(product_name(product).to_owned()),
                     )
                     .child(
                         div()
@@ -744,17 +765,19 @@ impl StoreView {
                         &title
                     }))
                     .when(updates && !self.snapshot.updates.is_empty(), |header| {
-                        let actions = self
-                            .snapshot
-                            .updates
-                            .iter()
-                            .map(|update| (update.installed.key.clone(), Operation::Update))
-                            .collect::<Vec<_>>();
                         header.child(
                             primary("update-all", "Update all")
                                 .disabled(self.loading || self.working)
-                                .on_click(cx.listener(move |view, _, _, cx| {
-                                    view.pending = Some(Pending::Packages(actions.clone()));
+                                .on_click(cx.listener(|view, _, _, cx| {
+                                    let actions = view
+                                        .snapshot
+                                        .updates
+                                        .iter()
+                                        .map(|update| {
+                                            (update.installed.key.clone(), Operation::Update)
+                                        })
+                                        .collect();
+                                    view.pending = Some(Pending::Packages(actions));
                                     cx.notify();
                                 })),
                         )
@@ -889,12 +912,6 @@ impl StoreView {
 
     fn is_installed(&self, choice: &Key) -> bool {
         self.installed.contains(choice)
-            || self.installed.iter().any(|key| {
-                key.backend == choice.backend
-                    && key.id == choice.id
-                    && (matches!(key.backend, Backend::WinGet | Backend::PackageKit)
-                        || key.origin.is_empty())
-            })
     }
 
     fn installed_action(
