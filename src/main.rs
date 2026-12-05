@@ -18,9 +18,9 @@ use devinstaller::{
     providers::Operation,
 };
 use gpui::{
-    Application, AssetSource, Context, Entity, PathPromptOptions, Pixels, Render, ScrollHandle,
-    ScrollWheelEvent, SharedString, Subscription, TitlebarOptions, Window, WindowBounds,
-    WindowOptions, div, prelude::*, px, size,
+    Application, AssetSource, Context, Entity, ListAlignment, ListState, PathPromptOptions, Pixels,
+    Render, ScrollHandle, ScrollWheelEvent, SharedString, Subscription, TitlebarOptions, Window,
+    WindowBounds, WindowOptions, div, prelude::*, px, size,
 };
 use gpui_component::{
     Disableable, Root, Selectable, Sizable,
@@ -112,7 +112,7 @@ struct StoreView {
     library_input: Entity<InputState>,
     _input_events: [Subscription; 2],
     page: Page,
-    page_scroll: ScrollHandle,
+    browse_scroll: ListState,
     detail_scroll: ScrollHandle,
     scroll_motion: Option<ScrollMotion>,
     query: String,
@@ -159,7 +159,7 @@ impl StoreView {
             library_input,
             _input_events: [input_events, library_events],
             page: Page::Explore,
-            page_scroll: ScrollHandle::new(),
+            browse_scroll: ListState::new(0, ListAlignment::Top, px(96.)),
             detail_scroll: ScrollHandle::new(),
             scroll_motion: None,
             query: String::new(),
@@ -431,21 +431,17 @@ impl StoreView {
         }
     }
 
-    fn scroll_handle(&self) -> &ScrollHandle {
+    fn reset_scroll(&mut self) {
+        self.scroll_motion = None;
         if self.details.is_some() {
-            &self.detail_scroll
+            self.detail_scroll.set_offset(Default::default());
         } else {
-            &self.page_scroll
+            self.browse_scroll.reset(0);
         }
     }
 
-    fn reset_scroll(&mut self) {
-        self.scroll_motion = None;
-        self.scroll_handle().set_offset(Default::default());
-    }
-
-    fn scroll(&mut self, event: &ScrollWheelEvent, cx: &mut Context<Self>) {
-        let handle = self.scroll_handle().clone();
+    fn scroll_detail(&mut self, event: &ScrollWheelEvent, cx: &mut Context<Self>) {
+        let handle = self.detail_scroll.clone();
         let delta = event.delta.pixel_delta(px(34.)).y;
         if delta == px(0.) {
             return;
@@ -482,7 +478,7 @@ impl StoreView {
         let Some(motion) = &self.scroll_motion else {
             return;
         };
-        let handle = self.scroll_handle();
+        let handle = &self.detail_scroll;
         let progress = (motion.started.elapsed().as_secs_f32() / 0.15).min(1.);
         let eased = 1. - (1. - progress).powi(3);
         let mut offset = handle.offset();

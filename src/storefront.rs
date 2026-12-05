@@ -4,7 +4,7 @@ use devinstaller::{
 };
 use gpui::{
     AnyElement, Div, FontWeight, ObjectFit, Pixels, StyledImage, div, img, linear_color_stop,
-    linear_gradient, prelude::*, px, relative,
+    linear_gradient, list, prelude::*, px, relative,
 };
 use gpui_component::{
     Disableable, Icon, IconName, Selectable, Sizable,
@@ -19,18 +19,19 @@ use super::{
 
 const CONTENT_WIDTH: f32 = 1184.;
 
+enum BrowserRow {
+    Header,
+    Catalog(Vec<usize>),
+    Installed(usize),
+    Update(usize),
+    Message(&'static str, IconName),
+    More,
+}
+
 impl StoreView {
     pub(super) fn storefront(&self, width: Pixels, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = Palette::current(cx);
-        let library = matches!(self.page, Page::Installed | Page::Updates);
         let status = self.status.is_some() || !self.snapshot.messages.is_empty();
-        let route = match (self.page, self.details.is_some()) {
-            (_, true) => "detail-scroll",
-            (Page::Explore, false) => "explore-scroll",
-            (Page::Search, false) => "search-scroll",
-            (Page::Installed, false) => "installed-scroll",
-            (Page::Updates, false) => "updates-scroll",
-        };
         div()
             .size_full()
             .flex()
@@ -38,64 +39,164 @@ impl StoreView {
             .bg(palette.background())
             .text_color(palette.text())
             .child(self.navigation(width, cx))
-            .child(
-                div()
-                    .id(route)
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_hidden()
-                    .track_scroll(self.scroll_handle())
-                    .on_scroll_wheel(cx.listener(|view, event, _, cx| view.scroll(event, cx)))
-                    .child(
-                        div()
-                            .w_full()
-                            .max_w(px(CONTENT_WIDTH))
-                            .mx_auto()
-                            .px_6()
-                            .pt_6()
-                            .pb_8()
-                            .flex()
-                            .flex_col()
-                            .gap_5()
-                            .when_some(self.pending.clone(), |content, pending| {
-                                content.child(self.review(pending, cx))
-                            })
-                            .when(library && status, |content| {
-                                content.child(
-                                    div()
-                                        .w_full()
-                                        .max_w(px(790.))
-                                        .mx_auto()
-                                        .child(self.activity(cx)),
-                                )
-                            })
-                            .map(|content| {
-                                if let Some(product) = &self.details {
-                                    content.child(self.detail(product, cx))
-                                } else {
-                                    content.child(match self.page {
-                                        Page::Explore | Page::Search => {
-                                            self.catalog_page(width, cx).into_any_element()
-                                        }
-                                        Page::Installed | Page::Updates => {
-                                            self.library_page(cx).into_any_element()
-                                        }
-                                    })
-                                }
-                            }),
-                    ),
-            )
-            .when(!library && status, |layout| {
+            .when_some(self.pending.clone(), |layout, pending| {
                 layout.child(
-                    div()
-                        .w_full()
-                        .max_w(px(CONTENT_WIDTH))
-                        .mx_auto()
-                        .px_6()
+                    content_column(CONTENT_WIDTH)
+                        .pt_3()
+                        .child(self.review(pending, cx)),
+                )
+            })
+            .map(|layout| {
+                if let Some(product) = &self.details {
+                    layout.child(
+                        div()
+                            .id("detail-scroll")
+                            .flex_1()
+                            .min_h_0()
+                            .overflow_hidden()
+                            .track_scroll(&self.detail_scroll)
+                            .on_scroll_wheel(
+                                cx.listener(|view, event, _, cx| view.scroll_detail(event, cx)),
+                            )
+                            .child(
+                                content_column(CONTENT_WIDTH)
+                                    .py_6()
+                                    .child(self.detail(product, cx)),
+                            ),
+                    )
+                } else {
+                    layout.child(self.browse_list(width, cx))
+                }
+            })
+            .when(status, |layout| {
+                layout.child(
+                    content_column(CONTENT_WIDTH)
                         .pb_4()
                         .child(self.activity(cx)),
                 )
             })
+    }
+
+    fn browse_list(&self, width: Pixels, cx: &Context<Self>) -> impl IntoElement {
+        let columns = if width >= px(1100.) {
+            4
+        } else if width >= px(880.) {
+            3
+        } else {
+            2
+        };
+        let mut rows = vec![BrowserRow::Header];
+        let mut total = 0;
+        if self.loading {
+            let label = if matches!(self.page, Page::Installed | Page::Updates) {
+                "Loading library…"
+            } else {
+                "Loading software…"
+            };
+            rows.push(BrowserRow::Message(label, IconName::LoaderCircle));
+        } else {
+            let results: Vec<_> = match self.page {
+                Page::Explore | Page::Search => self.catalog_indices(),
+                Page::Installed => self.filtered_installed().map(|(index, _)| index).collect(),
+                Page::Updates => self.filtered_updates().map(|(index, _)| index).collect(),
+            };
+            total = results.len();
+            let shown = &results[..total.min(self.visible)];
+            if shown.is_empty() {
+                let (label, icon) = match self.page {
+                    Page::Explore | Page::Search => ("No matching software", IconName::Search),
+                    Page::Installed => ("No matching installations", IconName::Inbox),
+                    Page::Updates if self.library_query.is_empty() => {
+                        ("No updates found", IconName::CircleCheck)
+                    }
+                    Page::Updates => ("No matching updates", IconName::Search),
+                };
+                rows.push(BrowserRow::Message(label, icon));
+            } else {
+                match self.page {
+                    Page::Explore | Page::Search => rows.extend(
+                        shown
+                            .chunks(columns)
+                            .map(|row| BrowserRow::Catalog(row.to_vec())),
+                    ),
+                    Page::Installed => {
+                        rows.extend(shown.iter().copied().map(BrowserRow::Installed))
+                    }
+                    Page::Updates => rows.extend(shown.iter().copied().map(BrowserRow::Update)),
+                }
+                if shown.len() < total {
+                    rows.push(BrowserRow::More);
+                }
+            }
+        }
+
+        let old_count = self.browse_scroll.item_count();
+        if old_count > 2 && rows.len() > old_count {
+            self.browse_scroll
+                .splice(old_count - 1..old_count, rows.len() - old_count + 1);
+        } else if old_count != rows.len() {
+            self.browse_scroll.reset(rows.len());
+        }
+        let weak = cx.weak_entity();
+        list(self.browse_scroll.clone(), move |index, _, cx| {
+            weak.update(cx, |view, cx| {
+                view.browser_row(&rows[index], total, width, columns as u16, cx)
+            })
+            .unwrap_or_else(|_| div().into_any_element())
+        })
+        .w_full()
+        .flex_1()
+        .min_h_0()
+    }
+
+    fn browser_row(
+        &self,
+        row: &BrowserRow,
+        total: usize,
+        width: Pixels,
+        columns: u16,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        let is_library = matches!(self.page, Page::Installed | Page::Updates);
+        let palette = Palette::current(cx);
+        let max_width = if is_library { 838. } else { CONTENT_WIDTH };
+        let content = match row {
+            BrowserRow::Header if is_library => self.library_header(total, cx).into_any_element(),
+            BrowserRow::Header => self.catalog_header(width, total, cx).into_any_element(),
+            BrowserRow::Catalog(indices) => div()
+                .grid()
+                .grid_cols(columns)
+                .gap_3()
+                .children(indices.iter().filter_map(|&index| {
+                    self.snapshot
+                        .products
+                        .get(index)
+                        .map(|product| self.catalog_card(product, index, cx))
+                }))
+                .into_any_element(),
+            BrowserRow::Installed(index) => self.snapshot.products.get(*index).map_or_else(
+                || div().into_any_element(),
+                |product| self.installed_row(*index, product, cx),
+            ),
+            BrowserRow::Update(index) => self.snapshot.updates.get(*index).map_or_else(
+                || div().into_any_element(),
+                |update| self.update_row(*index, update, cx),
+            ),
+            BrowserRow::Message(label, icon) => {
+                empty(palette, label, icon.clone()).into_any_element()
+            }
+            BrowserRow::More => show_more(cx).into_any_element(),
+        };
+        // A full-width list item with its content centered at the reading width.
+        div()
+            .w_full()
+            .child(
+                content_column(max_width)
+                    .when(matches!(row, BrowserRow::Header), |column| column.pt_6())
+                    .pb_3()
+                    .child(content),
+            )
+            .into_any_element()
     }
 
     fn navigation(&self, width: Pixels, cx: &Context<Self>) -> impl IntoElement {
@@ -215,16 +316,30 @@ impl StoreView {
             )
     }
 
-    fn catalog_page(&self, width: Pixels, cx: &Context<Self>) -> impl IntoElement {
+    fn catalog_indices(&self) -> Vec<usize> {
+        let mut indices: Vec<_> = self
+            .snapshot
+            .products
+            .iter()
+            .enumerate()
+            .filter(|(_, product)| {
+                self.filter.is_none_or(|kind| {
+                    catalog_kind(product) == kind
+                        || (kind != Kind::Package
+                            && product.offers.iter().any(|offer| offer.kind == kind))
+                })
+            })
+            .map(|(index, _)| index)
+            .collect();
+        if self.page == Page::Explore {
+            indices.sort_by_key(|&index| discovery_priority(&self.snapshot.products[index]));
+        }
+        indices
+    }
+
+    fn catalog_header(&self, width: Pixels, total: usize, cx: &Context<Self>) -> impl IntoElement {
         let palette = Palette::current(cx);
         let explore = self.page == Page::Explore;
-        let columns = if width >= px(1100.) {
-            4
-        } else if width >= px(880.) {
-            3
-        } else {
-            2
-        };
         let mut featured: Vec<_> = self
             .snapshot
             .products
@@ -235,25 +350,6 @@ impl StoreView {
         let featured = featured
             .get(self.featured_index % featured.len().max(1))
             .copied();
-        let mut products: Vec<_> = self
-            .snapshot
-            .products
-            .iter()
-            .filter(|product| {
-                self.filter.is_none_or(|kind| {
-                    if kind == Kind::Package {
-                        catalog_kind(product) == Kind::Package
-                    } else {
-                        catalog_kind(product) == kind
-                            || product.offers.iter().any(|offer| offer.kind == kind)
-                    }
-                })
-            })
-            .collect();
-        if explore {
-            products.sort_by_key(|product| discovery_priority(product));
-        }
-        let total = products.len();
         div()
             .flex()
             .flex_col()
@@ -318,25 +414,6 @@ impl StoreView {
                     )
                     .child(self.filters(cx)),
             )
-            .map(|layout| {
-                if self.loading {
-                    layout.child(empty(palette, "Loading software…", IconName::LoaderCircle))
-                } else if total == 0 {
-                    layout.child(empty(palette, "No matching software", IconName::Search))
-                } else {
-                    layout
-                        .child(
-                            div().grid().grid_cols(columns).gap_3().children(
-                                products
-                                    .into_iter()
-                                    .take(self.visible)
-                                    .enumerate()
-                                    .map(|(row, product)| self.catalog_card(product, row, cx)),
-                            ),
-                        )
-                        .when(total > self.visible, |layout| layout.child(show_more(cx)))
-                }
-            })
     }
 
     fn filters(&self, cx: &Context<Self>) -> impl IntoElement {
@@ -591,20 +668,16 @@ impl StoreView {
             )
     }
 
-    fn library_page(&self, cx: &Context<Self>) -> impl IntoElement {
+    fn library_header(&self, total: usize, cx: &Context<Self>) -> impl IntoElement {
         let palette = Palette::current(cx);
         let updates = self.page == Page::Updates;
         let title = match (updates, self.library_query.is_empty()) {
             (true, true) => format!("{} available updates", self.snapshot.updates.len()),
-            (true, false) => format!(
-                "{} of {} updates",
-                self.filtered_updates().count(),
-                self.snapshot.updates.len()
-            ),
+            (true, false) => format!("{} of {} updates", total, self.snapshot.updates.len()),
             (false, true) => format!("{} installed packages", self.snapshot.products.len()),
             (false, false) => format!(
                 "{} of {} installed packages",
-                self.filtered_installed().count(),
+                total,
                 self.snapshot.products.len()
             ),
         };
@@ -687,150 +760,131 @@ impl StoreView {
                         )
                     }),
             )
-            .child(self.library_results(cx))
     }
 
-    fn filtered_updates(&self) -> impl Iterator<Item = &Update> {
-        self.snapshot.updates.iter().filter(|update| {
-            update.installed.matches(&self.library_query)
-                || update
-                    .available
-                    .to_lowercase()
-                    .contains(&self.library_query)
-                || update
-                    .installed
-                    .key
-                    .label()
-                    .to_lowercase()
-                    .contains(&self.library_query)
-        })
+    fn filtered_updates(&self) -> impl Iterator<Item = (usize, &Update)> {
+        self.snapshot
+            .updates
+            .iter()
+            .enumerate()
+            .filter(|(_, update)| {
+                self.library_query.is_empty()
+                    || update.installed.matches(&self.library_query)
+                    || update
+                        .available
+                        .to_lowercase()
+                        .contains(&self.library_query)
+                    || update
+                        .installed
+                        .key
+                        .label()
+                        .to_lowercase()
+                        .contains(&self.library_query)
+            })
     }
 
-    fn filtered_installed(&self) -> impl Iterator<Item = &Product> + Clone {
-        self.snapshot.products.iter().filter(|product| {
-            product_name(product)
-                .to_lowercase()
-                .contains(&self.library_query)
-                || product
-                    .offers
-                    .iter()
-                    .any(|offer| offer.matches(&self.library_query))
-        })
+    fn filtered_installed(&self) -> impl Iterator<Item = (usize, &Product)> {
+        self.snapshot
+            .products
+            .iter()
+            .enumerate()
+            .filter(|(_, product)| {
+                self.library_query.is_empty()
+                    || product_name(product)
+                        .to_lowercase()
+                        .contains(&self.library_query)
+                    || product
+                        .offers
+                        .iter()
+                        .any(|offer| offer.matches(&self.library_query))
+            })
     }
 
-    fn library_results(&self, cx: &Context<Self>) -> impl IntoElement {
+    fn update_row(&self, index: usize, update: &Update, cx: &Context<Self>) -> AnyElement {
         let palette = Palette::current(cx);
-        let list = div().flex().flex_col().gap_2();
-        if self.loading {
-            return list.child(empty(palette, "Loading library…", IconName::LoaderCircle));
-        }
-        if self.page == Page::Updates {
-            let count = self.filtered_updates().count();
-            if count == 0 {
-                let message = if self.library_query.is_empty() {
-                    "No updates found"
-                } else {
-                    "No matching updates"
-                };
-                return list.child(empty(palette, message, IconName::CircleCheck));
-            }
-            return list
-                .children(self.filtered_updates().take(self.visible).enumerate().map(
-                    |(index, update)| {
-                        let key = update.installed.key.clone();
-                        surface(palette)
-                            .id(("update", index))
-                            .flex()
-                            .items_center()
-                            .gap_3()
-                            .p_3()
-                            .child(offer_icon(palette, &update.installed, 44.))
-                            .child(
-                                div()
-                                    .min_w_0()
-                                    .flex_1()
-                                    .flex()
-                                    .flex_col()
-                                    .gap_1()
-                                    .child(
-                                        div()
-                                            .truncate()
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .child(update.installed.name.clone()),
-                                    )
-                                    .child(div().text_sm().text_color(palette.muted()).child(
-                                        format!(
-                                            "{} → {} · {}",
-                                            update.installed.version,
-                                            update.available,
-                                            key.label()
-                                        ),
-                                    )),
-                            )
-                            .child(primary("update", "Update").disabled(self.working).on_click(
-                                cx.listener(move |view, _, _, cx| {
-                                    view.package_action(key.clone(), Operation::Update, cx)
-                                }),
-                            ))
-                    },
-                ))
-                .when(count > self.visible, |list| list.child(show_more(cx)));
-        }
-        let products = self.filtered_installed();
-        let total = products.clone().count();
-        if total == 0 {
-            return list.child(empty(palette, "No matching installations", IconName::Inbox));
-        }
-        list.children(
-            products
-                .take(self.visible)
-                .enumerate()
-                .map(|(index, product)| {
-                    let details = product.clone();
-                    surface(palette)
-                        .id(("installed", index))
-                        .flex()
-                        .items_center()
-                        .gap_3()
-                        .p_4()
-                        .child(software_icon(palette, product, 46.))
-                        .child(
-                            div()
-                                .min_w_0()
-                                .flex_1()
-                                .flex()
-                                .flex_col()
-                                .gap_1()
-                                .child(
-                                    Button::new("installed-detail")
-                                        .ghost()
-                                        .compact()
-                                        .label(product_name(product).to_owned())
-                                        .justify_start()
-                                        .on_click(cx.listener(move |view, _, _, cx| {
-                                            view.open_details(details.clone(), cx)
-                                        })),
-                                )
-                                .child(
-                                    div()
-                                        .text_xs()
-                                        .text_color(palette.muted())
-                                        .truncate()
-                                        .child(offer_version(product.preferred())),
-                                ),
-                        )
-                        .child(
-                            div().flex().flex_col().gap_1().children(
-                                product
-                                    .offers
-                                    .iter()
-                                    .enumerate()
-                                    .map(|(index, offer)| self.installed_action(index, offer, cx)),
-                            ),
-                        )
-                }),
-        )
-        .when(total > self.visible, |list| list.child(show_more(cx)))
+        let key = update.installed.key.clone();
+        surface(palette)
+            .id(("update", index))
+            .flex()
+            .items_center()
+            .gap_3()
+            .p_3()
+            .child(offer_icon(palette, &update.installed, 44.))
+            .child(
+                div()
+                    .min_w_0()
+                    .flex_1()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(
+                        div()
+                            .truncate()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(update.installed.name.clone()),
+                    )
+                    .child(div().text_sm().text_color(palette.muted()).child(format!(
+                        "{} → {} · {}",
+                        update.installed.version,
+                        update.available,
+                        key.label()
+                    ))),
+            )
+            .child(
+                primary("update", "Update")
+                    .disabled(self.working)
+                    .on_click(cx.listener(move |view, _, _, cx| {
+                        view.package_action(key.clone(), Operation::Update, cx)
+                    })),
+            )
+            .into_any_element()
+    }
+
+    fn installed_row(&self, index: usize, product: &Product, cx: &Context<Self>) -> AnyElement {
+        let palette = Palette::current(cx);
+        let details = product.clone();
+        surface(palette)
+            .id(("installed", index))
+            .flex()
+            .items_center()
+            .gap_3()
+            .p_4()
+            .child(software_icon(palette, product, 46.))
+            .child(
+                div()
+                    .min_w_0()
+                    .flex_1()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(
+                        Button::new("installed-detail")
+                            .ghost()
+                            .compact()
+                            .label(product_name(product).to_owned())
+                            .justify_start()
+                            .on_click(cx.listener(move |view, _, _, cx| {
+                                view.open_details(details.clone(), cx)
+                            })),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(palette.muted())
+                            .truncate()
+                            .child(offer_version(product.preferred())),
+                    ),
+            )
+            .child(
+                div().flex().flex_col().gap_1().children(
+                    product
+                        .offers
+                        .iter()
+                        .enumerate()
+                        .map(|(index, offer)| self.installed_action(index, offer, cx)),
+                ),
+            )
+            .into_any_element()
     }
 
     fn is_installed(&self, choice: &Key) -> bool {
@@ -1173,6 +1227,10 @@ impl StoreView {
     }
 }
 
+fn content_column(width: f32) -> Div {
+    div().w_full().max_w(px(width)).mx_auto().px_6()
+}
+
 fn surface(palette: Palette) -> Div {
     div()
         .rounded(px(14.))
@@ -1438,6 +1496,22 @@ pub(super) fn embedded_asset(path: &str) -> Option<&'static [u8]> {
         "branding/firefox.png" => include_bytes!("../assets/firefox.png"),
         "branding/blender.png" => include_bytes!("../assets/blender.png"),
         "branding/inkscape.png" => include_bytes!("../assets/inkscape.png"),
+        "branding/bash.png" => include_bytes!("../assets/bash.png"),
+        "branding/clang.png" => include_bytes!("../assets/clang.png"),
+        "branding/cmake.png" => include_bytes!("../assets/cmake.png"),
+        "branding/docker.png" => include_bytes!("../assets/docker.png"),
+        "branding/gcc.png" => include_bytes!("../assets/gcc.png"),
+        "branding/git.png" => include_bytes!("../assets/git.png"),
+        "branding/go.png" => include_bytes!("../assets/go.png"),
+        "branding/java.png" => include_bytes!("../assets/java.png"),
+        "branding/mysql.png" => include_bytes!("../assets/mysql.png"),
+        "branding/node.png" => include_bytes!("../assets/node.png"),
+        "branding/postgres.png" => include_bytes!("../assets/postgres.png"),
+        "branding/python.png" => include_bytes!("../assets/python.png"),
+        "branding/redis.png" => include_bytes!("../assets/redis.png"),
+        "branding/ruby.png" => include_bytes!("../assets/ruby.png"),
+        "branding/rust.png" => include_bytes!("../assets/rust.png"),
+        "branding/sqlite.png" => include_bytes!("../assets/sqlite.png"),
         _ => return None,
     })
 }
@@ -1518,45 +1592,137 @@ fn best_summary(product: &Product) -> &str {
 }
 
 fn software_icon(palette: Palette, product: &Product, edge: f32) -> Div {
-    let kind = catalog_kind(product);
-    if let Some(path) = product
-        .offers
-        .iter()
-        .filter_map(|offer| offer.icon.as_ref())
-        .find(|path| path.is_file())
-    {
-        return image_tile(palette, path.clone(), kind, edge);
-    }
-    if component_id(product) == "io.neovim.nvim" {
-        return image_tile(palette, "branding/neovim.png", kind, edge);
-    }
-    if let Some((_, _, source)) = desktop_app(product) {
-        return image_tile(palette, *source, kind, edge);
-    }
-    kind_tile(palette, kind, edge)
+    let name = product_name(product);
+    let artwork = if component_id(product) == "io.neovim.nvim" {
+        Some("branding/neovim.png")
+    } else {
+        desktop_app(product).map(|(_, _, asset)| *asset)
+    };
+    let path = product.offers.iter().find_map(|offer| offer.icon.as_ref());
+    let source = path.map(|path| path.clone().into()).or_else(|| {
+        artwork
+            .or_else(|| product.offers.iter().find_map(package_artwork))
+            .map(Into::into)
+    });
+    software_tile(palette, source, name, edge)
 }
 
 fn offer_icon(palette: Palette, offer: &Offer, edge: f32) -> Div {
-    match offer.icon.as_ref().filter(|path| path.is_file()) {
-        Some(path) => image_tile(palette, path.clone(), offer.kind, edge),
-        None => kind_tile(palette, offer.kind, edge),
+    let source = offer
+        .icon
+        .as_ref()
+        .map(|path| path.clone().into())
+        .or_else(|| package_artwork(offer).map(Into::into));
+    software_tile(palette, source, &offer.name, edge)
+}
+
+fn package_artwork(offer: &Offer) -> Option<&'static str> {
+    Some(
+        match offer.key.native_name().to_ascii_lowercase().as_str() {
+            "bash" => "branding/bash.png",
+            "clang" | "llvm.clang" => "branding/clang.png",
+            "cmake" | "kitware.cmake" => "branding/cmake.png",
+            "docker" | "docker-ce" | "docker.dockerdesktop" | "docker-desktop" => {
+                "branding/docker.png"
+            }
+            "gcc" => "branding/gcc.png",
+            "git" | "git.git" => "branding/git.png",
+            "go" | "golang" | "go.go" => "branding/go.png",
+            "jdk-openjdk" | "jre-openjdk" | "openjdk" | "openjdk-17-jdk" | "openjdk-21-jdk" => {
+                "branding/java.png"
+            }
+            "mysql" | "mysql.server" | "mysql-server" => "branding/mysql.png",
+            "node" | "nodejs" | "openjs.nodejs" | "openjs.nodejs.lts" => "branding/node.png",
+            "postgresql" | "postgresql.postgresql" => "branding/postgres.png",
+            "python" | "python3" => "branding/python.png",
+            "redis" | "redis.redis" => "branding/redis.png",
+            "ruby" | "rubyinstallerteam.ruby" => "branding/ruby.png",
+            "rust" | "rustup" | "rustlang.rustup" => "branding/rust.png",
+            "sqlite" | "sqlite3" | "sqlite.sqlite" => "branding/sqlite.png",
+            _ => return None,
+        },
+    )
+}
+
+fn software_tile(
+    palette: Palette,
+    source: Option<gpui::ImageSource>,
+    name: &str,
+    edge: f32,
+) -> Div {
+    let mark = PackageMark::new(name, palette);
+    if let Some(source) = source {
+        let image_size = edge * 0.83;
+        tile(edge, palette.surface()).child(
+            img(source)
+                .size(px(image_size))
+                .object_fit(ObjectFit::Contain)
+                .with_loading({
+                    let mark = mark.clone();
+                    move || mark.render(image_size).into_any_element()
+                })
+                .with_fallback(move || mark.render(image_size).into_any_element()),
+        )
+    } else {
+        mark.render(edge)
     }
 }
 
-fn image_tile(
-    palette: Palette,
-    source: impl Into<gpui::ImageSource>,
-    kind: Kind,
-    edge: f32,
-) -> Div {
-    let image_size = edge * 0.83;
-    tile(edge, palette.surface()).child(
-        img(source)
-            .size(px(image_size))
-            .object_fit(ObjectFit::Contain)
-            .with_loading(move || kind_tile(palette, kind, image_size).into_any_element())
-            .with_fallback(move || kind_tile(palette, kind, image_size).into_any_element()),
-    )
+#[derive(Clone)]
+struct PackageMark {
+    initials: gpui::SharedString,
+    tint: gpui::Rgba,
+    ink: gpui::Rgba,
+}
+
+impl PackageMark {
+    fn new(name: &str, palette: Palette) -> Self {
+        let mut words = name
+            .split(|ch: char| !ch.is_alphanumeric())
+            .filter(|word| !word.is_empty());
+        let first = words.next().unwrap_or("");
+        let second = words
+            .next()
+            .and_then(|word| word.chars().next())
+            .or_else(|| first.chars().nth(1));
+        let initials: String = first
+            .chars()
+            .next()
+            .into_iter()
+            .chain(second)
+            .flat_map(char::to_uppercase)
+            .take(2)
+            .collect();
+        let swatches = [
+            (0xe7edff, 0x303c62, 0x4057a2, 0xc5d2ff),
+            (0xdff3ec, 0x244438, 0x286a5b, 0xa7e8cb),
+            (0xeee7ff, 0x3d2f57, 0x69519c, 0xdcc7ff),
+            (0xffecdc, 0x533928, 0x915020, 0xffc795),
+            (0xffe6ed, 0x4c3042, 0x8f4560, 0xfab5cf),
+            (0xdff2fb, 0x244354, 0x24637e, 0xa4e1f9),
+        ];
+        let hash = name.bytes().fold(2166136261u32, |hash, byte| {
+            (hash ^ u32::from(byte)).wrapping_mul(16777619)
+        });
+        let (tint, tint_dark, ink, ink_dark) = swatches[hash as usize % swatches.len()];
+        Self {
+            initials: if initials.is_empty() {
+                "•".into()
+            } else {
+                initials.into()
+            },
+            tint: palette.tone(tint, tint_dark),
+            ink: palette.tone(ink, ink_dark),
+        }
+    }
+
+    fn render(&self, edge: f32) -> Div {
+        tile(edge, self.tint)
+            .font_weight(FontWeight::BOLD)
+            .text_size(px(edge * 0.34))
+            .text_color(self.ink)
+            .child(self.initials.clone())
+    }
 }
 
 fn kind_tile(palette: Palette, kind: Kind, edge: f32) -> Div {
