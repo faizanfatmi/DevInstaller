@@ -24,9 +24,10 @@ use gpui::{
     WindowBounds, WindowOptions, div, prelude::*, px, size,
 };
 use gpui_component::{
-    Disableable, Root, Selectable, Sizable,
+    Disableable, IconName, Root, Selectable, Sizable,
     button::{Button, ButtonVariants},
     input::{InputEvent, InputState},
+    spinner::Spinner,
 };
 
 use rust_embed as _;
@@ -667,11 +668,23 @@ impl StoreView {
                     .gap_3()
                     .child(
                         div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
                             .text_sm()
                             .text_color(if self.working {
                                 palette.accent()
                             } else {
                                 palette.muted()
+                            })
+                            .when(self.working, |label| {
+                                label.child(
+                                    div().id("task-spinner").child(
+                                        Spinner::new()
+                                            .icon(IconName::LoaderCircle)
+                                            .with_size(px(15.)),
+                                    ),
+                                )
                             })
                             .child(status),
                     )

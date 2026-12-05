@@ -11,6 +11,7 @@ use gpui_component::{
     button::{Button, ButtonVariants, DropdownButton},
     input::Input,
     menu::PopupMenuItem,
+    spinner::Spinner,
 };
 
 use super::{
@@ -322,6 +323,7 @@ impl StoreView {
                                     .rounded(px(999.))
                                     .icon(IconName::Redo2)
                                     .tooltip("Refresh")
+                                    .loading(self.loading && self.details.is_some())
                                     .disabled(self.loading || self.working)
                                     .on_click(cx.listener(|view, _, _, cx| {
                                         if view.store.is_none() {
@@ -1320,6 +1322,13 @@ fn fact(palette: Palette, label: &'static str, text: String) -> Div {
 }
 
 fn empty(palette: Palette, title: &'static str, icon: IconName) -> Div {
+    let indicator = match icon {
+        IconName::LoaderCircle => Spinner::new()
+            .icon(IconName::LoaderCircle)
+            .with_size(px(23.))
+            .into_any_element(),
+        icon => Icon::new(icon).size(px(23.)).into_any_element(),
+    };
     surface(palette)
         .h(px(150.))
         .flex()
@@ -1328,7 +1337,7 @@ fn empty(palette: Palette, title: &'static str, icon: IconName) -> Div {
         .items_center()
         .justify_center()
         .text_color(palette.muted())
-        .child(Icon::new(icon).size(px(23.)))
+        .child(indicator)
         .child(title)
 }
 
