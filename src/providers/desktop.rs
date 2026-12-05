@@ -39,12 +39,7 @@ impl SystemProvider {
                 offers
             }
             Backend::WinGet => {
-                if query.is_empty() {
-                    return Ok(Vec::new());
-                }
-                let output = self.winget(&[
-                    "search", "--query", query, "--count", "80", "--source", "winget",
-                ])?;
+                let output = self.winget(&["search", "--query", query, "--source", "winget"])?;
                 winget_rows(&output)
                     .into_iter()
                     .filter_map(|fields| {
@@ -59,24 +54,32 @@ impl SystemProvider {
                     })
                     .collect()
             }
-            Backend::Chocolatey => {
-                if query.is_empty() {
-                    return Ok(Vec::new());
-                }
-                let output = read(
-                    self.command().args([
-                        "search",
-                        "--limit-output",
-                        "--page-size=80",
-                        "--",
-                        query,
-                    ]),
-                    &[2],
-                )?;
-                chocolatey_rows(&output)
-            }
+            Backend::Chocolatey => self.chocolatey_search(query)?,
             _ => bail!("Unsupported software provider"),
         })
+    }
+
+    fn chocolatey_search(&self, query: &str) -> Result<Vec<Offer>> {
+        const PAGE_SIZE: usize = 500;
+        let mut offers = BTreeMap::new();
+        for page in 0.. {
+            let mut command = self.command();
+            command
+                .args(["search", "--limit-output"])
+                .arg(format!("--page-size={PAGE_SIZE}"))
+                .arg(format!("--page={page}"));
+            if !query.is_empty() {
+                command.args(["--", query]);
+            }
+            let results = chocolatey_rows(&read(&mut command, &[2])?);
+            let count = results.len();
+            let seen = offers.len();
+            offers.extend(results.into_iter().map(|offer| (offer.key.clone(), offer)));
+            if count < PAGE_SIZE || seen == offers.len() {
+                break;
+            }
+        }
+        Ok(offers.into_values().collect())
     }
 
     pub(super) fn desktop_installed(&self) -> Result<Vec<Offer>> {
@@ -354,6 +357,11 @@ fn flatpak_row(line: &str, scope: &str, kind: &str) -> Option<Offer> {
     let mut offer = named(Backend::Flatpak, &full_ref, fields.next()?, fields.next()?);
     offer.kind = if kind == "app" {
         Kind::Desktop
+    } else if component
+        .split('.')
+        .any(|part| part.eq_ignore_ascii_case("sdk"))
+    {
+        Kind::Sdk
     } else {
         Kind::Runtime
     };

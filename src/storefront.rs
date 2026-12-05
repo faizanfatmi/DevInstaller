@@ -171,8 +171,11 @@ impl StoreView {
             .enumerate()
             .filter_map(|(index, product)| is_featured(product).then_some(index))
             .collect();
-        self.featured_results
-            .sort_by_cached_key(|&index| discovery_priority(&self.snapshot.products[index]));
+        self.featured_results.sort_by_cached_key(|&index| {
+            let product = &self.snapshot.products[index];
+            (product.icon().is_none(), discovery_priority(product))
+        });
+        self.featured_results.truncate(6);
     }
 
     fn browser_row(
@@ -355,9 +358,13 @@ impl StoreView {
             .enumerate()
             .filter(|(_, product)| {
                 self.filter.is_none_or(|kind| {
-                    catalog_kind(product) == kind
-                        || (kind != Kind::Package
-                            && product.offers.iter().any(|offer| offer.kind == kind))
+                    if kind == Kind::Desktop {
+                        product.offers.iter().any(|offer| offer.kind.is_app())
+                    } else if kind == Kind::Package {
+                        catalog_kind(product) == Kind::Package
+                    } else {
+                        product.offers.iter().any(|offer| offer.kind == kind)
+                    }
                 })
             })
             .map(|(index, _)| index)
@@ -446,7 +453,6 @@ impl StoreView {
             [
                 (None, "All software"),
                 (Some(Kind::Desktop), "Apps"),
-                (Some(Kind::CommandLine), "Command line"),
                 (Some(Kind::Library), "Libraries"),
                 (Some(Kind::Driver), "Drivers"),
                 (Some(Kind::Runtime), "Runtimes"),
@@ -1522,12 +1528,13 @@ fn feature_art(palette: Palette, product: Option<&Product>) -> Div {
         )
 }
 
-const DESKTOP_APPS: [(&str, &str, &str); 5] = [
-    ("org.gimp.GIMP", "GIMP", "branding/gimp.png"),
-    ("org.mozilla.firefox", "Firefox", "branding/firefox.png"),
-    ("org.videolan.VLC", "VLC", "branding/vlc.png"),
-    ("org.blender.Blender", "Blender", "branding/blender.png"),
-    ("org.inkscape.Inkscape", "Inkscape", "branding/inkscape.png"),
+const APP_ARTWORK: [(&str, &str); 6] = [
+    ("org.gimp.GIMP", "branding/gimp.png"),
+    ("org.mozilla.firefox", "branding/firefox.png"),
+    ("org.videolan.VLC", "branding/vlc.png"),
+    ("org.blender.Blender", "branding/blender.png"),
+    ("org.inkscape.Inkscape", "branding/inkscape.png"),
+    ("io.neovim.nvim", "branding/neovim.png"),
 ];
 
 struct Screenshot {
@@ -1591,52 +1598,25 @@ fn component_id(product: &Product) -> &str {
     }
 }
 
-fn desktop_app(product: &Product) -> Option<&'static (&'static str, &'static str, &'static str)> {
-    DESKTOP_APPS
-        .iter()
-        .find(|(id, _, _)| *id == component_id(product))
-}
-
 fn is_featured(product: &Product) -> bool {
-    desktop_app(product).is_some()
-        || matches!(component_id(product), "io.neovim.nvim" | "org.jqlang.jq")
+    catalog_kind(product).is_app()
 }
 
 fn discovery_priority(product: &Product) -> u8 {
-    if let Some(index) = DESKTOP_APPS
-        .iter()
-        .position(|(id, _, _)| *id == component_id(product))
-    {
-        index as u8
-    } else if matches!(component_id(product), "io.neovim.nvim" | "org.jqlang.jq") {
-        5
-    } else if catalog_kind(product) != Kind::Package {
-        6
-    } else {
-        7
+    match catalog_kind(product) {
+        Kind::Desktop => 0,
+        Kind::CommandLine => 1,
+        Kind::Package => 3,
+        _ => 2,
     }
 }
 
 fn catalog_kind(product: &Product) -> Kind {
-    if desktop_app(product).is_some() {
-        Kind::Desktop
-    } else if matches!(component_id(product), "io.neovim.nvim" | "org.jqlang.jq")
-        || product.preferred().key.native_name() == "git"
-    {
-        Kind::CommandLine
-    } else {
-        display_offer(product).kind
-    }
+    display_offer(product).kind
 }
 
 fn product_name(product: &Product) -> &str {
-    if let Some((_, name, _)) = desktop_app(product) {
-        name
-    } else if component_id(product) == "io.neovim.nvim" {
-        "Neovim"
-    } else {
-        &display_offer(product).name
-    }
+    &display_offer(product).name
 }
 
 fn display_offer(product: &Product) -> &Offer {
@@ -1661,11 +1641,9 @@ fn best_summary(product: &Product) -> &str {
 
 fn software_icon(palette: Palette, product: &Product, edge: f32) -> Div {
     let name = product_name(product);
-    let artwork = if component_id(product) == "io.neovim.nvim" {
-        Some("branding/neovim.png")
-    } else {
-        desktop_app(product).map(|(_, _, asset)| *asset)
-    };
+    let artwork = APP_ARTWORK
+        .iter()
+        .find_map(|(id, asset)| (*id == component_id(product)).then_some(*asset));
     let path = product.offers.iter().find_map(|offer| offer.icon.as_ref());
     let source = path.map(|path| path.clone().into()).or_else(|| {
         artwork

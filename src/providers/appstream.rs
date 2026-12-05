@@ -128,6 +128,7 @@ fn component(xml: &str) -> Option<Component> {
                             b"console-application" => Kind::CommandLine,
                             b"driver" | b"firmware" => Kind::Driver,
                             b"runtime" => Kind::Runtime,
+                            b"library" => Kind::Library,
                             _ => Kind::Package,
                         },
                     );
@@ -176,7 +177,9 @@ fn enrich_offer(offer: &mut Offer, metadata: &BTreeMap<String, Component>) {
     if !component.summary.is_empty() {
         offer.summary.clone_from(&component.summary);
     }
-    offer.kind = component.kind;
+    if component.kind != Kind::Package {
+        offer.kind = component.kind;
+    }
     offer.icon = component.icons.iter().find_map(|icon| {
         let icon = Path::new(icon);
         let basename = icon.file_name()?;

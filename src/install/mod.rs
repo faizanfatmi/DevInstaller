@@ -191,47 +191,14 @@ impl Store {
             .filter(|recipe| recipe.offer.matches(query))
             .map(|recipe| recipe.offer.clone())
             .collect();
-        // Explore starts with useful examples. All provider results are accessible
-        // through search, without enumerating every system package at startup.
-        let terms = if query.is_empty() {
-            vec![
-                "gimp", "vlc", "firefox", "blender", "inkscape", "neovim", "jq", "git",
-            ]
-        } else {
-            vec![query]
-        };
         std::thread::scope(|scope| {
             let requests: Vec<_> = self
                 .providers
                 .iter()
                 .map(|provider| {
-                    let terms = &terms;
                     (
                         provider.label(),
-                        scope.spawn(move || {
-                            if query.is_empty() && provider.backend == Backend::Flatpak {
-                                // Query the remote index once for all Explore recommendations.
-                                return Ok(provider
-                                    .search("")?
-                                    .into_iter()
-                                    .filter(|offer| terms.iter().any(|term| offer.matches(term)))
-                                    .collect());
-                            }
-                            let mut offers = Vec::new();
-                            let mut error = None;
-                            for term in terms {
-                                match provider.search(term) {
-                                    Ok(found) => offers.extend(found),
-                                    Err(failure) => error = Some(failure),
-                                }
-                            }
-                            if offers.is_empty()
-                                && let Some(error) = error
-                            {
-                                return Err(error);
-                            }
-                            Ok(offers)
-                        }),
+                        scope.spawn(move || provider.search(query)),
                     )
                 })
                 .collect();
@@ -247,19 +214,21 @@ impl Store {
         });
         providers::populate_desktop_metadata(&mut offers);
         result.products = self.catalog.products(offers);
-        result.products.sort_by_cached_key(|product| {
-            let offer = product.preferred();
+        if !query.is_empty() {
             let q = query.to_lowercase();
-            let name = offer.name.to_lowercase();
-            let rank = if name == q || offer.key.id.eq_ignore_ascii_case(query) {
-                0
-            } else if name.starts_with(&q) {
-                1
-            } else {
-                2
-            };
-            (rank, name)
-        });
+            result.products.sort_by_cached_key(|product| {
+                let offer = product.preferred();
+                let name = offer.name.to_lowercase();
+                let rank = if name == q || offer.key.id.eq_ignore_ascii_case(query) {
+                    0
+                } else if name.starts_with(&q) {
+                    1
+                } else {
+                    2
+                };
+                (rank, name)
+            });
+        }
         result
     }
 

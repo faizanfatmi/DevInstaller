@@ -2,7 +2,9 @@ use std::{collections::BTreeMap, path::Path, process::Command};
 
 use anyhow::{Context, Result, bail};
 
-use super::{Operation, SystemProvider, Update, command, executable, read};
+use super::{
+    Operation, SystemProvider, Update, classification::classify, command, executable, read,
+};
 use crate::catalog::{Backend, Key, Offer};
 
 pub(super) fn detect() -> Option<SystemProvider> {
@@ -48,20 +50,8 @@ impl SystemProvider {
         let backend = self.backend;
         Ok(match backend {
             Backend::Apt => {
-                let query = regex_literal(query);
-                let output = read(
-                    command("apt-cache").args(["search", "--names-only", "--", &query]),
-                    &[],
-                )?;
-                output
-                    .lines()
-                    .filter_map(|line| {
-                        let (id, summary) = line.split_once(" - ")?;
-                        let mut offer = named(backend, id, "");
-                        offer.summary = summary.to_owned();
-                        Some(offer)
-                    })
-                    .collect()
+                let output = read(command("apt-cache").arg("dumpavail"), &[])?;
+                apt_available(&output, query)
             }
             Backend::Pacman => {
                 let output = read(
@@ -78,6 +68,10 @@ impl SystemProvider {
                         let (_, id) = fields.next()?.split_once('/')?;
                         let mut offer = named(backend, id, fields.next()?);
                         offer.summary = pair[1].trim().to_owned();
+                        let groups = pair[0]
+                            .split_once(" (")
+                            .and_then(|(_, groups)| groups.split_once(')'));
+                        classify(&mut offer, groups.map_or("", |(groups, _)| groups));
                         Some(offer)
                     })
                     .collect()
@@ -105,16 +99,21 @@ impl SystemProvider {
             }
             Backend::Zypper => {
                 let output = read(
-                    self.command().args([
-                        "--non-interactive",
-                        "--xmlout",
-                        "search",
-                        "-s",
-                        "--type",
-                        "package",
-                        "--",
-                        query,
-                    ]),
+                    self.command()
+                        .args([
+                            "--non-interactive",
+                            "--xmlout",
+                            "search",
+                            "-s",
+                            "--type",
+                            "package",
+                        ])
+                        .args(
+                            (!query.is_empty())
+                                .then_some(["--", query])
+                                .into_iter()
+                                .flatten(),
+                        ),
                     &[104],
                 )?;
                 zypper(&output, backend, false)?
@@ -299,6 +298,36 @@ fn named(backend: Backend, id: &str, version: &str) -> Offer {
     Offer::new(Key::new(backend, id), id, version)
 }
 
+fn apt_available(output: &str, query: &str) -> Vec<Offer> {
+    output
+        .split("\n\n")
+        .filter_map(|paragraph| {
+            let (mut id, mut version, mut section, mut summary) = ("", "", "", "");
+            for line in paragraph.lines() {
+                if let Some(value) = line.strip_prefix("Package: ") {
+                    id = value;
+                } else if let Some(value) = line.strip_prefix("Version: ") {
+                    version = value;
+                } else if let Some(value) = line.strip_prefix("Section: ") {
+                    section = value;
+                } else if let Some(value) = line.strip_prefix("Description: ") {
+                    summary = value;
+                }
+            }
+            if id.is_empty() {
+                return None;
+            }
+            let mut offer = named(Backend::Apt, id, version);
+            offer.summary = summary.to_owned();
+            if !query.is_empty() && !offer.matches(query) {
+                return None;
+            }
+            classify(&mut offer, section);
+            Some(offer)
+        })
+        .collect()
+}
+
 fn tabular(backend: Backend, output: &str) -> Vec<Offer> {
     output
         .lines()
@@ -370,4 +399,20 @@ fn glob_literal(query: &str) -> String {
             escape.into_iter().chain([ch])
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::catalog::Kind;
+
+    #[test]
+    fn reads_apt_sections_and_filters_live_catalog_rows() {
+        let records = "Package: example\nVersion: 2.0\nSection: universe/libs\nDescription: Example package\n continued description\n\nPackage: another-sdk\nVersion: 1.0\nSection: devel\nDescription: Toolkit\n";
+        let offers = apt_available(records, "");
+        assert_eq!(offers.len(), 2);
+        assert_eq!(offers[0].kind, Kind::Library);
+        assert_eq!(offers[1].kind, Kind::Sdk);
+        assert_eq!(apt_available(records, "toolkit")[0].key.id, "another-sdk");
+    }
 }

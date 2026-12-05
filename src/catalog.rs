@@ -55,6 +55,10 @@ pub enum Kind {
 }
 
 impl Kind {
+    pub fn is_app(self) -> bool {
+        matches!(self, Self::Desktop | Self::CommandLine)
+    }
+
     pub fn label(self) -> &'static str {
         match self {
             Self::Desktop => "Desktop app",

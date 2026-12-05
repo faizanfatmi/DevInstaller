@@ -1,4 +1,5 @@
 mod appstream;
+mod classification;
 mod desktop;
 mod linux;
 #[cfg(target_os = "linux")]
@@ -95,21 +96,29 @@ impl Provider for SystemProvider {
     }
 
     fn search(&self, query: &str) -> Result<Vec<Offer>> {
-        if self.backend <= Backend::Zypper {
+        let mut offers = if self.backend <= Backend::Zypper {
             let mut offers = self.linux_search(query)?;
             appstream::enrich(self, query, &mut offers);
-            Ok(offers)
+            offers
         } else {
-            self.desktop_search(query)
+            self.desktop_search(query)?
+        };
+        for offer in &mut offers {
+            classification::classify(offer, "");
         }
+        Ok(offers)
     }
 
     fn installed(&self) -> Result<Vec<Offer>> {
-        if self.backend <= Backend::Zypper {
-            self.linux_installed()
+        let mut offers = if self.backend <= Backend::Zypper {
+            self.linux_installed()?
         } else {
-            self.desktop_installed()
+            self.desktop_installed()?
+        };
+        for offer in &mut offers {
+            classification::classify(offer, "");
         }
+        Ok(offers)
     }
 
     fn updates(&self) -> Result<Vec<Update>> {
