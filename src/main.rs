@@ -28,6 +28,7 @@ use gpui_component::{
     input::{InputEvent, InputState},
 };
 
+use rust_embed as _;
 use storefront_theme::Palette;
 
 const PAGE_SIZE: usize = 70;
@@ -683,5 +684,16 @@ impl Render for StoreView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.advance_scroll(window);
         self.storefront(window.viewport_size().width, cx)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn interface_icons_are_embedded_in_debug_builds() {
+        let icon = Assets.load("icons/search.svg").unwrap().unwrap();
+        assert!(matches!(icon, Cow::Borrowed(bytes) if !bytes.is_empty()));
     }
 }

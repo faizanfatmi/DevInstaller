@@ -1333,6 +1333,7 @@ dependencies = [
  "gpui-component-assets",
  "quick-xml 0.38.4",
  "rusqlite",
+ "rust-embed",
  "serde",
  "serde_json",
  "sha2 0.10.9",

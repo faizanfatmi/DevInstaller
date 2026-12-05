@@ -16,7 +16,7 @@ workspace = true
 
 [features]
 default = ["desktop"]
-desktop = ["dep:gpui", "dep:gpui-component", "dep:gpui-component-assets"]
+desktop = ["dep:gpui", "dep:gpui-component", "dep:gpui-component-assets", "dep:rust-embed"]
 
 [[bin]]
 name = "devinstaller"
@@ -31,6 +31,8 @@ gpui-component = { version = "=0.5.0", optional = true }
 gpui-component-assets = { version = "=0.5.0", optional = true }
 quick-xml = "0.38"
 rusqlite = { version = "0.37", features = ["bundled"] }
+# Embed the GPUI assets even when launching a debug build.
+rust-embed = { version = "8", features = ["debug-embed"], optional = true }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10"
