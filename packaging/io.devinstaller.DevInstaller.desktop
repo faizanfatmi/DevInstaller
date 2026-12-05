@@ -4,5 +4,5 @@ Name=DevInstaller
 Comment=Browse, install and update software
 Exec=devinstaller
 Icon=io.devinstaller.DevInstaller
-Categories=System;PackageManager;
+Categories=Settings;PackageManager;
 Terminal=false

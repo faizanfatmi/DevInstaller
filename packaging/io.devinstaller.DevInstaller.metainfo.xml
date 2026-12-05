@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+    <id>io.devinstaller.DevInstaller</id>
+    <metadata_license>CC0-1.0</metadata_license>
+    <project_license>GPL-3.0-only</project_license>
+    <name>DevInstaller</name>
+    <summary>Browse, install and update software</summary>
+    <description>
+        <p>Find desktop apps, command-line tools, libraries, SDKs, runtimes, and drivers in one software store. Select an installation source when several are available, and manage installed software through its original source.</p>
+    </description>
+    <launchable type="desktop-id">io.devinstaller.DevInstaller.desktop</launchable>
+    <url type="homepage">https://github.com/faizanfatmi/DevInstaller</url>
+    <content_rating type="oars-1.1"/>
+    <releases>
+        <release version="0.1.0" date="2026-12-05"/>
+    </releases>
+</component>

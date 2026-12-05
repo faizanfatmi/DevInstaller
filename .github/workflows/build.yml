@@ -62,7 +62,9 @@ jobs:
           echo "c20cd71e3a4e3b80c3483cef793cda3f4e990aca14014d23c544ca3ce1270b4d  /tmp/linuxdeploy.AppImage" | sha256sum -c -
           chmod +x /tmp/linuxdeploy.AppImage
           cd dist
-          APPIMAGE_EXTRACT_AND_RUN=1 OUTPUT=DevInstaller-x86_64.AppImage /tmp/linuxdeploy.AppImage \
+          install -Dm644 ../packaging/io.devinstaller.DevInstaller.metainfo.xml \
+            AppDir/usr/share/metainfo/io.devinstaller.DevInstaller.appdata.xml
+          APPIMAGE_EXTRACT_AND_RUN=1 NO_STRIP=1 OUTPUT=DevInstaller-x86_64.AppImage /tmp/linuxdeploy.AppImage \
             --appdir AppDir \
             --executable ../target/release/devinstaller \
             --desktop-file ../packaging/io.devinstaller.DevInstaller.desktop \
