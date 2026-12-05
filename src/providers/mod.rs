@@ -14,6 +14,8 @@ use anyhow::{Context, Result, bail};
 
 use crate::catalog::{Backend, Key, Offer};
 
+pub(crate) use appstream::populate_icons;
+
 pub trait Provider: Send + Sync {
     fn label(&self) -> &'static str;
     fn search(&self, query: &str) -> Result<Vec<Offer>>;
@@ -93,35 +95,29 @@ impl Provider for SystemProvider {
     }
 
     fn search(&self, query: &str) -> Result<Vec<Offer>> {
-        let mut offers = if self.backend <= Backend::Zypper {
+        if self.backend <= Backend::Zypper {
             let mut offers = self.linux_search(query)?;
             appstream::enrich(self, query, &mut offers);
-            offers
+            Ok(offers)
         } else {
-            self.desktop_search(query)?
-        };
-        appstream::populate_icons(&mut offers);
-        Ok(offers)
+            self.desktop_search(query)
+        }
     }
 
     fn installed(&self) -> Result<Vec<Offer>> {
-        let mut offers = if self.backend <= Backend::Zypper {
-            self.linux_installed()?
+        if self.backend <= Backend::Zypper {
+            self.linux_installed()
         } else {
-            self.desktop_installed()?
-        };
-        appstream::populate_icons(&mut offers);
-        Ok(offers)
+            self.desktop_installed()
+        }
     }
 
     fn updates(&self) -> Result<Vec<Update>> {
-        let mut updates = if self.backend <= Backend::Zypper {
-            self.linux_updates()?
+        if self.backend <= Backend::Zypper {
+            self.linux_updates()
         } else {
-            self.desktop_updates()?
-        };
-        appstream::populate_icons(updates.iter_mut().map(|update| &mut update.installed));
-        Ok(updates)
+            self.desktop_updates()
+        }
     }
 
     fn apply(&self, key: &Key, operation: Operation, log: &Log<'_>) -> Result<()> {

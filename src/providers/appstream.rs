@@ -1,12 +1,12 @@
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     path::{Path, PathBuf},
 };
 
 use quick_xml::{Reader, events::Event};
 
 use super::{SystemProvider, command, executable, read};
-use crate::catalog::{Kind, Offer};
+use crate::catalog::{Backend, Kind, Offer};
 
 pub(super) fn enrich(provider: &SystemProvider, query: &str, offers: &mut Vec<Offer>) {
     let Some(cli) = executable("appstreamcli") else {
@@ -213,20 +213,34 @@ fn enrich_offer(offer: &mut Offer, metadata: &BTreeMap<String, Component>) {
     });
 }
 
-pub(super) fn populate_icons<'a>(offers: impl IntoIterator<Item = &'a mut Offer>) {
+pub(crate) fn populate_icons<'a>(offers: impl IntoIterator<Item = &'a mut Offer>) {
     if !cfg!(target_os = "linux") {
         return;
     }
-    let mut local = None;
-    for offer in offers {
-        if offer.icon.is_some() {
-            continue;
-        }
-        if offer.key.backend == crate::catalog::Backend::Flatpak {
+    let missing: Vec<_> = offers
+        .into_iter()
+        .filter(|offer| offer.icon.is_none())
+        .collect();
+    if missing.is_empty() {
+        return;
+    }
+
+    let native: BTreeSet<_> = missing
+        .iter()
+        .filter_map(|offer| {
+            matches!(offer.key.backend, Backend::Apt | Backend::Pacman).then_some(offer.key.backend)
+        })
+        .collect();
+    let mut local = LocalIcons::load();
+    for backend in native {
+        local.map_packages(backend);
+    }
+    for offer in missing {
+        if offer.key.backend == Backend::Flatpak {
             enrich_flatpak(offer);
         }
         if offer.icon.is_none() {
-            offer.icon = local.get_or_insert_with(LocalIcons::load).find(offer);
+            offer.icon = local.find(offer);
         }
     }
 }
@@ -235,6 +249,8 @@ pub(super) fn populate_icons<'a>(offers: impl IntoIterator<Item = &'a mut Offer>
 struct LocalIcons {
     images: BTreeMap<String, PathBuf>,
     desktop: BTreeMap<String, String>,
+    launchers: BTreeMap<PathBuf, String>,
+    packages: BTreeMap<(Backend, String), PathBuf>,
 }
 
 impl LocalIcons {
@@ -293,28 +309,91 @@ impl LocalIcons {
                         .desktop
                         .entry(stem.into())
                         .or_insert_with(|| icon.to_owned());
+                    index.launchers.insert(path, icon.to_owned());
                 }
             }
         }
         index
     }
 
+    fn map_packages(&mut self, backend: Backend) {
+        let (program, action) = match backend {
+            Backend::Pacman => ("pacman", "-Qo"),
+            Backend::Apt => ("dpkg-query", "-S"),
+            _ => return,
+        };
+        let Some(program) = executable(program) else {
+            return;
+        };
+        if self.launchers.is_empty() {
+            return;
+        }
+        let paths: Vec<_> = self
+            .launchers
+            .keys()
+            .filter(|path| path.starts_with("/usr"))
+            .collect();
+        for batch in paths.chunks(192) {
+            let Ok(output) = read(command(&program).args([action, "--"]).args(batch), &[1]) else {
+                continue;
+            };
+            for (path, package) in output
+                .lines()
+                .filter_map(|line| launcher_owner(backend, line))
+            {
+                if let Some(icon) = self
+                    .launchers
+                    .get(Path::new(path))
+                    .and_then(|name| self.image(name))
+                {
+                    self.packages
+                        .entry((backend, package.to_owned()))
+                        .or_insert(icon);
+                }
+            }
+        }
+    }
+
+    fn image(&self, reference: &str) -> Option<PathBuf> {
+        let path = Path::new(reference);
+        if path.is_absolute() && path.is_file() {
+            return Some(path.to_path_buf());
+        }
+        self.images.get(reference).cloned()
+    }
+
     fn find(&self, offer: &Offer) -> Option<PathBuf> {
-        [offer.component.as_deref(), Some(offer.key.native_name())]
+        let native_name = offer.key.native_name();
+        if let Some(icon) = self
+            .packages
+            .get(&(offer.key.backend, native_name.to_owned()))
+        {
+            return Some(icon.clone());
+        }
+        [offer.component.as_deref(), Some(native_name)]
             .into_iter()
             .flatten()
             .find_map(|name| {
                 let reference = self.desktop.get(name).map_or(name, String::as_str);
-                let path = Path::new(reference);
-                if path.is_absolute() && path.is_file() {
-                    return Some(path.to_path_buf());
-                }
-                self.images
-                    .get(reference)
-                    .or_else(|| self.images.get(name))
-                    .cloned()
+                self.image(reference).or_else(|| self.image(name))
             })
     }
+}
+
+fn launcher_owner(backend: Backend, line: &str) -> Option<(&str, &str)> {
+    let (path, package) = match backend {
+        Backend::Pacman => {
+            let (path, detail) = line.rsplit_once(" is owned by ")?;
+            (path, detail.split_whitespace().next()?)
+        }
+        Backend::Apt => {
+            let (package, path) = line.split_once(": ")?;
+            (path, package.split(':').next()?)
+        }
+        _ => return None,
+    };
+    (super::validate_id(package).is_ok() && Path::new(path).is_absolute())
+        .then_some((path, package))
 }
 
 fn desktop_icon_name(contents: &str) -> Option<&str> {
@@ -329,7 +408,25 @@ fn desktop_icon_name(contents: &str) -> Option<&str> {
 
 #[cfg(test)]
 mod tests {
-    use super::desktop_icon_name;
+    use super::{Backend, desktop_icon_name, launcher_owner};
+
+    #[test]
+    fn reads_package_owners_without_confusing_launcher_and_package_names() {
+        assert_eq!(
+            launcher_owner(
+                Backend::Pacman,
+                "/usr/share/applications/Brave Browser.desktop is owned by brave-bin 1.2"
+            ),
+            Some(("/usr/share/applications/Brave Browser.desktop", "brave-bin"))
+        );
+        assert_eq!(
+            launcher_owner(
+                Backend::Apt,
+                "example:amd64: /usr/share/applications/org.example.App.desktop"
+            ),
+            Some(("/usr/share/applications/org.example.App.desktop", "example"))
+        );
+    }
 
     #[test]
     fn uses_the_app_icon_and_ignores_desktop_action_icons() {

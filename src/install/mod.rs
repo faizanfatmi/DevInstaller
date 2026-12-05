@@ -244,6 +244,7 @@ impl Store {
                 }
             }
         });
+        providers::populate_icons(&mut offers);
         result.products = self.catalog.products(offers);
         result.products.sort_by_cached_key(|product| {
             let offer = product.preferred();
@@ -332,6 +333,14 @@ impl Store {
                 }
             }
         });
+        providers::populate_icons(
+            installed.iter_mut().chain(
+                snapshot
+                    .updates
+                    .iter_mut()
+                    .map(|update| &mut update.installed),
+            ),
+        );
         snapshot.products = self.catalog.products(installed);
         snapshot
             .updates
