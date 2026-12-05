@@ -113,10 +113,15 @@ struct ScrollMotion {
 struct InstalledPackages {
     exact: BTreeSet<Key>,
     any_origin: BTreeMap<Backend, BTreeSet<String>>,
+    identities: BTreeSet<Identity>,
 }
 
 impl InstalledPackages {
-    fn new(exact: BTreeSet<Key>) -> Self {
+    fn new(products: &[Product]) -> Self {
+        let exact = products
+            .iter()
+            .flat_map(|product| product.offers.iter().map(|offer| offer.key.clone()))
+            .collect::<BTreeSet<_>>();
         let mut any_origin = BTreeMap::<Backend, BTreeSet<String>>::new();
         for key in &exact {
             if key.origin.is_empty() || matches!(key.backend, Backend::WinGet | Backend::PackageKit)
@@ -127,7 +132,15 @@ impl InstalledPackages {
                     .insert(key.id.clone());
             }
         }
-        Self { exact, any_origin }
+        let identities = products
+            .iter()
+            .map(|product| product.identity.clone())
+            .collect();
+        Self {
+            exact,
+            any_origin,
+            identities,
+        }
     }
 
     fn contains(&self, choice: &Key) -> bool {
@@ -136,6 +149,11 @@ impl InstalledPackages {
                 .any_origin
                 .get(&choice.backend)
                 .is_some_and(|ids| ids.contains(&choice.id))
+    }
+
+    fn contains_product(&self, product: &Product) -> bool {
+        self.identities.contains(&product.identity)
+            || product.offers.iter().any(|offer| self.contains(&offer.key))
     }
 }
 
@@ -153,6 +171,8 @@ struct StoreView {
     query: String,
     library_query: String,
     details: Option<Product>,
+    detail_request: u64,
+    resolving_sources: bool,
     featured_index: usize,
     screenshot_index: usize,
     filter: Option<Kind>,
@@ -204,6 +224,8 @@ impl StoreView {
             query: String::new(),
             library_query: String::new(),
             details: None,
+            detail_request: 0,
+            resolving_sources: false,
             featured_index: 0,
             screenshot_index: 0,
             filter: None,
@@ -300,15 +322,11 @@ impl StoreView {
                         Page::Explore | Page::Search => Some(store.inventory(false)),
                         _ => None,
                     };
-                    let installed = inventory
-                        .as_ref()
-                        .unwrap_or(&snapshot)
-                        .products
-                        .iter()
-                        .flat_map(|product| product.offers.iter().map(|offer| offer.key.clone()))
-                        .collect::<BTreeSet<_>>();
+                    let installed =
+                        InstalledPackages::new(&inventory.as_ref().unwrap_or(&snapshot).products);
                     let removable = if page == Page::Installed {
                         installed
+                            .exact
                             .iter()
                             .filter(|key| store.removable(key))
                             .cloned()
@@ -316,7 +334,7 @@ impl StoreView {
                     } else {
                         BTreeSet::new()
                     };
-                    (snapshot, InstalledPackages::new(installed), removable)
+                    (snapshot, installed, removable)
                 })
                 .await;
             let _ = weak.update(cx, |view, cx| {
@@ -335,6 +353,41 @@ impl StoreView {
                     view.installed = installed;
                     view.removable = removable;
                     view.loading = false;
+                    view.resolve_detail_sources(cx);
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn resolve_detail_sources(&mut self, cx: &mut Context<Self>) {
+        self.detail_request += 1;
+        self.resolving_sources = false;
+        let (Some(store), Some(product)) = (self.store.clone(), self.details.as_ref()) else {
+            return;
+        };
+        if self.page == Page::Installed || !matches!(product.identity, Identity::Component(_)) {
+            return;
+        }
+
+        let request = self.detail_request;
+        let product = product.clone();
+        self.resolving_sources = true;
+        cx.spawn(async move |weak, cx| {
+            let resolved = cx
+                .background_executor()
+                .spawn(async move { store.sources_for(product) })
+                .await;
+            let _ = weak.update(cx, |view, cx| {
+                if view.detail_request == request
+                    && view
+                        .details
+                        .as_ref()
+                        .is_some_and(|details| details.identity == resolved.identity)
+                {
+                    view.details = Some(resolved);
+                    view.resolving_sources = false;
                     cx.notify();
                 }
             });
@@ -744,6 +797,7 @@ impl Render for StoreView {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use devinstaller::catalog::Offer;
 
     #[test]
     fn installed_badges_match_origins_by_backend() {
@@ -752,11 +806,13 @@ mod tests {
         let mut winget = Key::new(Backend::WinGet, "Example.App");
         winget.origin = "winget".to_owned();
         let apt = Key::new(Backend::Apt, "example");
-        let installed = InstalledPackages::new(BTreeSet::from([
-            flatpak.clone(),
-            winget.clone(),
-            apt.clone(),
-        ]));
+        let installed = InstalledPackages::new(&[Product {
+            identity: Identity::Component("org.example.App".into()),
+            offers: [flatpak.clone(), winget.clone(), apt.clone()]
+                .into_iter()
+                .map(|key| Offer::new(key, "Example", "1"))
+                .collect(),
+        }]);
 
         assert!(installed.contains(&flatpak));
         flatpak.origin = "other-remote".to_owned();
@@ -767,6 +823,13 @@ mod tests {
         apt_origin.origin = "repository".to_owned();
         assert!(installed.contains(&apt_origin));
         assert!(!installed.contains(&Key::new(Backend::Dnf, "example")));
+
+        let uninstalled_source = Key::new(Backend::AppImage, "example");
+        assert!(!installed.contains(&uninstalled_source));
+        assert!(installed.contains_product(&Product {
+            identity: Identity::Component("org.example.App".into()),
+            offers: vec![Offer::new(uninstalled_source, "Example", "1")],
+        }));
     }
 
     #[test]

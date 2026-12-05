@@ -4,6 +4,7 @@ mod release;
 pub(crate) mod windows;
 
 use std::{
+    collections::BTreeSet,
     fs::{self, File},
     path::{Path, PathBuf},
 };
@@ -13,7 +14,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    catalog::{Backend, Catalog, Format, Key, Offer, Product},
+    catalog::{Backend, Catalog, Format, Identity, Key, Offer, Product},
     providers::{self, Log, Operation, Provider, SystemProvider, Update},
 };
 use payload::{download, hash_file, install_payload, is_portable, run_installer};
@@ -244,7 +245,7 @@ impl Store {
                 }
             }
         });
-        providers::populate_icons(&mut offers);
+        providers::populate_desktop_metadata(&mut offers);
         result.products = self.catalog.products(offers);
         result.products.sort_by_cached_key(|product| {
             let offer = product.preferred();
@@ -260,6 +261,64 @@ impl Store {
             (rank, name)
         });
         result
+    }
+
+    pub fn sources_for(&self, product: Product) -> Product {
+        let Identity::Component(component) = &product.identity else {
+            return product;
+        };
+        let name = &product.preferred().name;
+        let mut additional = std::thread::scope(|scope| {
+            let requests: Vec<_> = self
+                .providers
+                .iter()
+                .filter(|provider| {
+                    provider.backend == Backend::Flatpak
+                        || !product
+                            .offers
+                            .iter()
+                            .any(|offer| offer.key.backend == provider.backend)
+                })
+                .filter_map(|provider| {
+                    let mut queries: BTreeSet<_> = self
+                        .catalog
+                        .source_ids(component, provider.backend)
+                        .collect();
+                    if provider.backend == Backend::Flatpak {
+                        queries.insert(component.as_str());
+                    } else if queries.is_empty() && provider.backend <= Backend::Zypper {
+                        queries.insert(name.as_str());
+                    }
+                    (!queries.is_empty()).then(|| {
+                        scope.spawn(move || {
+                            queries
+                                .into_iter()
+                                .filter_map(|query| provider.search(query).ok())
+                                .flatten()
+                                .collect::<Vec<_>>()
+                        })
+                    })
+                })
+                .collect();
+            requests
+                .into_iter()
+                .filter_map(|request| request.join().ok())
+                .flatten()
+                .collect::<Vec<_>>()
+        });
+        providers::populate_desktop_metadata(&mut additional);
+        additional.extend(self.catalog.recipes().map(|recipe| recipe.offer.clone()));
+        additional.retain(|offer| self.catalog.identity(offer) == product.identity);
+
+        if additional.is_empty() {
+            return product;
+        }
+        let mut offers = product.offers;
+        offers.extend(additional);
+        self.catalog
+            .products(offers)
+            .pop()
+            .expect("matching sources form a product")
     }
 
     pub fn inventory(&self, include_updates: bool) -> Snapshot {
@@ -333,7 +392,7 @@ impl Store {
                 }
             }
         });
-        providers::populate_icons(
+        providers::populate_desktop_metadata(
             installed.iter_mut().chain(
                 snapshot
                     .updates
@@ -861,6 +920,25 @@ mod tests {
             releases: release::Releases::default(),
         };
         (dir, store)
+    }
+
+    #[cfg(all(
+        target_os = "linux",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    ))]
+    #[test]
+    fn details_include_linked_recipes_outside_the_original_search() {
+        let (_dir, store) = sandbox();
+        let offer = Offer::new(Key::new(Backend::Pacman, "neovim"), "neovim", "1");
+        let mut products = store.catalog.products([offer]);
+        let detail = store.sources_for(products.pop().unwrap());
+        assert_eq!(detail.offers.len(), 2);
+        assert!(
+            detail
+                .offers
+                .iter()
+                .any(|offer| offer.key.backend == Backend::AppImage)
+        );
     }
 
     #[test]

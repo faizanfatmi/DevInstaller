@@ -216,6 +216,42 @@ impl Catalog {
         })
     }
 
+    pub(crate) fn identity(&self, offer: &Offer) -> Identity {
+        let alias = self.data.aliases.iter().find(|alias| {
+            alias.sources.iter().any(|key| {
+                key.backend == offer.key.backend
+                    && (key.id == offer.key.native_name()
+                        || (key.backend == Backend::WinGet
+                            && key.id.eq_ignore_ascii_case(&offer.key.id)))
+                    && (key.origin.is_empty() || key.origin == offer.key.origin)
+                    && (key.scope.is_empty() || key.scope == offer.key.scope)
+            })
+        });
+        let component = alias
+            .map(|alias| alias.id.as_str())
+            .or(offer.component.as_deref())
+            .map(|id| id.trim_end_matches(".desktop"))
+            .filter(|id| !id.is_empty());
+        component.map_or_else(
+            || Identity::Source(offer.key.clone()),
+            |id| Identity::Component(id.to_owned()),
+        )
+    }
+
+    pub(crate) fn source_ids<'a>(
+        &'a self,
+        component: &'a str,
+        backend: Backend,
+    ) -> impl Iterator<Item = &'a str> {
+        self.data
+            .aliases
+            .iter()
+            .filter(move |alias| alias.id == component)
+            .flat_map(|alias| &alias.sources)
+            .filter(move |key| key.backend == backend)
+            .map(|key| key.id.as_str())
+    }
+
     pub fn products(&self, offers: impl IntoIterator<Item = Offer>) -> Vec<Product> {
         let mut groups = BTreeMap::<_, Vec<Offer>>::new();
         let mut seen = BTreeSet::new();
@@ -223,22 +259,7 @@ impl Catalog {
             if !seen.insert(offer.key.clone()) {
                 continue;
             }
-            let alias = self.data.aliases.iter().find(|alias| {
-                alias.sources.iter().any(|key| {
-                    key.backend == offer.key.backend
-                        && (key.id == offer.key.native_name()
-                            || (key.backend == Backend::WinGet
-                                && key.id.eq_ignore_ascii_case(&offer.key.id)))
-                        && (key.origin.is_empty() || key.origin == offer.key.origin)
-                        && (key.scope.is_empty() || key.scope == offer.key.scope)
-                })
-            });
-            let canonical = alias
-                .map(|a| a.id.clone())
-                .or_else(|| offer.component.clone());
-            let identity =
-                canonical.map_or_else(|| Identity::Source(offer.key.clone()), Identity::Component);
-            groups.entry(identity).or_default().push(offer);
+            groups.entry(self.identity(&offer)).or_default().push(offer);
         }
         let mut products: Vec<_> = groups
             .into_iter()
@@ -289,7 +310,7 @@ mod tests {
         let products = catalog.products([
             offer(Backend::Flatpak, "example", Some("org.example.App")),
             offer(Backend::AppImage, "example", Some("org.example.App")),
-            offer(Backend::Apt, "example", Some("org.example.App")),
+            offer(Backend::Apt, "example", Some("org.example.App.desktop")),
             offer(Backend::Apt, "other", None),
         ]);
         assert_eq!(products.len(), 2);
@@ -298,5 +319,29 @@ mod tests {
             .find(|product| product.offers.len() == 3)
             .unwrap();
         assert_eq!(merged.preferred().key.backend, Backend::Apt);
+    }
+
+    #[test]
+    fn vlc_keeps_each_installation_under_its_component() {
+        let catalog = Catalog::bundled().unwrap();
+        let native = Offer::new(Key::new(Backend::Pacman, "vlc"), "vlc", "3.0.24");
+        let mut flatpak = Offer::new(
+            Key::new(Backend::Flatpak, "app/org.videolan.VLC/x86_64/stable"),
+            "VLC",
+            "3.0.23",
+        );
+        flatpak.component = Some("org.videolan.VLC".into());
+        flatpak.key.origin = "flathub".into();
+        flatpak.key.scope = "user".into();
+        let mut system_flatpak = flatpak.clone();
+        system_flatpak.key.scope = "system".into();
+
+        let expected = Identity::Component("org.videolan.VLC".into());
+        for offer in [&native, &flatpak, &system_flatpak] {
+            assert_eq!(catalog.products([offer.clone()])[0].identity, expected);
+        }
+        let products = catalog.products([native, flatpak, system_flatpak]);
+        assert_eq!(products.len(), 1);
+        assert_eq!(products[0].offers.len(), 3);
     }
 }

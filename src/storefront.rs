@@ -3,19 +3,19 @@ use devinstaller::{
     providers::Update,
 };
 use gpui::{
-    AnyElement, Div, FontWeight, ObjectFit, Pixels, StyledImage, div, img, linear_color_stop,
-    linear_gradient, list, prelude::*, px, relative,
+    AnyElement, Corner, Div, FontWeight, ObjectFit, Pixels, StyledImage, div, img,
+    linear_color_stop, linear_gradient, list, prelude::*, px, relative,
 };
 use gpui_component::{
     Disableable, Icon, IconName, Selectable, Sizable,
-    button::{Button, ButtonVariants, DropdownButton},
+    button::{Button, ButtonVariants},
     input::Input,
-    menu::PopupMenuItem,
+    menu::{DropdownMenu, PopupMenuItem},
     spinner::Spinner,
 };
 
 use super::{
-    Context, Identity, Key, Kind, Operation, PAGE_SIZE, Page, Palette, Pending, StoreView,
+    Backend, Context, Identity, Key, Kind, Operation, PAGE_SIZE, Page, Palette, Pending, StoreView,
 };
 
 const CONTENT_WIDTH: f32 = 1184.;
@@ -617,6 +617,7 @@ impl StoreView {
         self.details = Some(product);
         self.reset_scroll();
         self.screenshot_index = 0;
+        self.resolve_detail_sources(cx);
         cx.notify();
     }
 
@@ -628,10 +629,7 @@ impl StoreView {
     ) -> impl IntoElement {
         let palette = Palette::current(cx);
         let generation = self.generation;
-        let installed = product
-            .offers
-            .iter()
-            .any(|offer| self.is_installed(&offer.key));
+        let installed = self.installed.contains_product(product);
         surface(palette)
             .id(("catalog-card", index))
             .cursor_pointer()
@@ -963,7 +961,6 @@ impl StoreView {
             .unwrap_or_else(|| product.preferred());
         let choice = selected.key.clone();
         let version = (!selected.version.is_empty()).then(|| selected.version.clone());
-        let installed = self.is_installed(&choice);
         let in_library = self.page == Page::Installed;
         let screenshots = product_screenshots(product);
         div()
@@ -1027,10 +1024,14 @@ impl StoreView {
                                     .text_sm()
                                     .text_color(palette.muted())
                                     .child(best_summary(product).to_owned()),
+                            )
+                            .when(
+                                !in_library && self.installed.contains_product(product),
+                                |heading| heading.child(badge(palette, "Installed", true)),
                             ),
                     )
                     .when(!in_library, |hero| {
-                        hero.child(self.install_action(product, &choice, installed, cx))
+                        hero.child(self.install_action(product, &choice, cx))
                     }),
             )
             .child(
@@ -1199,50 +1200,90 @@ impl StoreView {
             )
     }
 
-    fn install_action(
-        &self,
-        product: &Product,
-        choice: &Key,
-        installed: bool,
-        cx: &Context<Self>,
-    ) -> AnyElement {
-        let key = choice.clone();
-        let install = primary("install", if installed { "Installed" } else { "Install" })
-            .disabled(installed || self.loading || self.working)
-            .on_click(cx.listener(move |view, _, _, cx| {
-                view.package_action(key.clone(), Operation::Install, cx)
-            }));
-        if product.offers.len() == 1 {
-            return install.into_any_element();
-        }
-        let weak = cx.weak_entity();
+    fn install_action(&self, product: &Product, choice: &Key, cx: &Context<Self>) -> AnyElement {
+        let busy = self.loading || self.resolving_sources || self.working;
         let id = product.identity.clone();
-        let chosen = choice.clone();
+        let all_installed = product
+            .offers
+            .iter()
+            .all(|offer| self.is_installed(&offer.key));
+        let label = if self.resolving_sources {
+            "Checking sources…"
+        } else if all_installed {
+            "Installed"
+        } else {
+            "Install"
+        };
+        let install = primary("install", label).loading(self.resolving_sources);
+        if product.offers.len() == 1 {
+            let key = choice.clone();
+            return install
+                .disabled(busy || all_installed)
+                .on_click(cx.listener(move |view, _, _, cx| {
+                    view.install_from(&id, &key, cx);
+                }))
+                .into_any_element();
+        }
+
+        let weak = cx.weak_entity();
         let sources = product
             .offers
             .iter()
-            .map(|offer| offer.key.clone())
+            .map(|offer| {
+                let key = &offer.key;
+                let installed = self.is_installed(key);
+                let label = if installed {
+                    format!("{} · Installed", key.label())
+                } else if offer.version.is_empty() {
+                    format!("Install from {}", key.label())
+                } else {
+                    format!("Install from {} · {}", key.label(), offer.version)
+                };
+                let label = if key.backend == Backend::Flatpak
+                    && let Some(variant) = key.id.splitn(3, '/').nth(2)
+                {
+                    format!("{label} · {variant}")
+                } else {
+                    label
+                };
+                (key.clone(), label, installed)
+            })
             .collect::<Vec<_>>();
-        DropdownButton::new("install-source")
-            .primary()
-            .rounded(px(999.))
-            .button(install)
-            .dropdown_menu(move |mut menu, _, _| {
-                for key in &sources {
+        install
+            .disabled(busy)
+            .dropdown_caret(true)
+            .dropdown_menu_with_anchor(Corner::TopRight, move |mut menu, _, _| {
+                for (key, label, installed) in &sources {
                     let (weak, id, key) = (weak.clone(), id.clone(), key.clone());
-                    let selected = key == chosen;
-                    menu = menu.item(PopupMenuItem::new(key.label()).checked(selected).on_click(
-                        move |_, _, cx| {
-                            let _ = weak.update(cx, |view, cx| {
-                                view.selected.insert(id.clone(), key.clone());
-                                cx.notify();
-                            });
-                        },
-                    ));
+                    menu = menu.item(
+                        PopupMenuItem::new(label.clone())
+                            .disabled(*installed)
+                            .checked(*installed)
+                            .on_click(move |_, _, cx| {
+                                let _ = weak.update(cx, |view, cx| {
+                                    view.install_from(&id, &key, cx);
+                                });
+                            }),
+                    );
                 }
                 menu
             })
             .into_any_element()
+    }
+
+    fn install_from(&mut self, id: &Identity, key: &Key, cx: &mut Context<Self>) {
+        if self.loading
+            || self.working
+            || self.resolving_sources
+            || self.is_installed(key)
+            || !self.details.as_ref().is_some_and(|product| {
+                product.identity == *id && product.offers.iter().any(|offer| offer.key == *key)
+            })
+        {
+            return;
+        }
+        self.selected.insert(id.clone(), key.clone());
+        self.package_action(key.clone(), Operation::Install, cx);
     }
 }
 

@@ -213,13 +213,16 @@ fn enrich_offer(offer: &mut Offer, metadata: &BTreeMap<String, Component>) {
     });
 }
 
-pub(crate) fn populate_icons<'a>(offers: impl IntoIterator<Item = &'a mut Offer>) {
+pub(crate) fn populate_desktop_metadata<'a>(offers: impl IntoIterator<Item = &'a mut Offer>) {
     if !cfg!(target_os = "linux") {
         return;
     }
     let missing: Vec<_> = offers
         .into_iter()
-        .filter(|offer| offer.icon.is_none())
+        .filter(|offer| {
+            offer.icon.is_none()
+                || (offer.component.is_none() && offer.key.backend <= Backend::Zypper)
+        })
         .collect();
     if missing.is_empty() {
         return;
@@ -227,9 +230,7 @@ pub(crate) fn populate_icons<'a>(offers: impl IntoIterator<Item = &'a mut Offer>
 
     let native: BTreeSet<_> = missing
         .iter()
-        .filter_map(|offer| {
-            matches!(offer.key.backend, Backend::Apt | Backend::Pacman).then_some(offer.key.backend)
-        })
+        .filter_map(|offer| (offer.key.backend <= Backend::Zypper).then_some(offer.key.backend))
         .collect();
     let mut local = LocalIcons::load();
     for backend in native {
@@ -242,6 +243,12 @@ pub(crate) fn populate_icons<'a>(offers: impl IntoIterator<Item = &'a mut Offer>
         if offer.icon.is_none() {
             offer.icon = local.find(offer);
         }
+        if offer.component.is_none()
+            && let Some(id) = local.component(offer)
+        {
+            offer.component = Some(id.to_owned());
+            offer.kind = Kind::Desktop;
+        }
     }
 }
 
@@ -251,6 +258,7 @@ struct LocalIcons {
     desktop: BTreeMap<String, String>,
     launchers: BTreeMap<PathBuf, String>,
     packages: BTreeMap<(Backend, String), PathBuf>,
+    components: BTreeMap<(Backend, String), BTreeSet<String>>,
 }
 
 impl LocalIcons {
@@ -302,13 +310,14 @@ impl LocalIcons {
                 let Some(stem) = path.file_stem().and_then(|name| name.to_str()) else {
                     continue;
                 };
-                if let Ok(contents) = std::fs::read_to_string(&path)
-                    && let Some(icon) = desktop_icon_name(&contents)
-                {
-                    index
-                        .desktop
-                        .entry(stem.into())
-                        .or_insert_with(|| icon.to_owned());
+                if let Ok(contents) = std::fs::read_to_string(&path) {
+                    let icon = desktop_icon_name(&contents).unwrap_or_default();
+                    if !icon.is_empty() {
+                        index
+                            .desktop
+                            .entry(stem.into())
+                            .or_insert_with(|| icon.to_owned());
+                    }
                     index.launchers.insert(path, icon.to_owned());
                 }
             }
@@ -317,9 +326,11 @@ impl LocalIcons {
     }
 
     fn map_packages(&mut self, backend: Backend) {
-        let (program, action) = match backend {
-            Backend::Pacman => ("pacman", "-Qo"),
-            Backend::Apt => ("dpkg-query", "-S"),
+        let rpm = ["-qf", "--queryformat", r"[%{=NAME}\t%{FILENAMES}\n]"];
+        let (program, args): (_, &[&str]) = match backend {
+            Backend::Pacman => ("pacman", &["-Qo"]),
+            Backend::Apt => ("dpkg-query", &["-S"]),
+            Backend::Dnf | Backend::Zypper => ("rpm", &rpm),
             _ => return,
         };
         let Some(program) = executable(program) else {
@@ -334,24 +345,36 @@ impl LocalIcons {
             .filter(|path| path.starts_with("/usr"))
             .collect();
         for batch in paths.chunks(192) {
-            let Ok(output) = read(command(&program).args([action, "--"]).args(batch), &[1]) else {
+            let Ok(output) = read(command(&program).args(args).arg("--").args(batch), &[1]) else {
                 continue;
             };
             for (path, package) in output
                 .lines()
                 .filter_map(|line| launcher_owner(backend, line))
             {
-                if let Some(icon) = self
-                    .launchers
-                    .get(Path::new(path))
-                    .and_then(|name| self.image(name))
-                {
-                    self.packages
-                        .entry((backend, package.to_owned()))
-                        .or_insert(icon);
+                let path = Path::new(path);
+                let Some(reference) = self.launchers.get(path) else {
+                    continue;
+                };
+                let key = (backend, package.to_owned());
+                if let Some(icon) = self.image(reference) {
+                    self.packages.entry(key.clone()).or_insert(icon);
+                }
+                if let Some(id) = desktop_component_id(path) {
+                    self.components
+                        .entry(key)
+                        .or_default()
+                        .insert(id.to_owned());
                 }
             }
         }
+    }
+
+    fn component(&self, offer: &Offer) -> Option<&str> {
+        let ids = self
+            .components
+            .get(&(offer.key.backend, offer.key.native_name().to_owned()))?;
+        ids.first().filter(|_| ids.len() == 1).map(String::as_str)
     }
 
     fn image(&self, reference: &str) -> Option<PathBuf> {
@@ -390,10 +413,28 @@ fn launcher_owner(backend: Backend, line: &str) -> Option<(&str, &str)> {
             let (package, path) = line.split_once(": ")?;
             (path, package.split(':').next()?)
         }
+        Backend::Dnf | Backend::Zypper => {
+            let (package, path) = line.split_once('\t')?;
+            (path, package)
+        }
         _ => return None,
     };
     (super::validate_id(package).is_ok() && Path::new(path).is_absolute())
         .then_some((path, package))
+}
+
+fn desktop_component_id(path: &Path) -> Option<&str> {
+    let id = path.file_stem()?.to_str()?;
+    // A legacy basename such as `vlc.desktop` is only an icon hint.
+    let mut parts = id.split('.');
+    (parts.clone().count() >= 3
+        && parts.all(|part| {
+            !part.is_empty()
+                && part
+                    .bytes()
+                    .all(|ch| ch.is_ascii_alphanumeric() || b"_-".contains(&ch))
+        }))
+    .then_some(id)
 }
 
 fn desktop_icon_name(contents: &str) -> Option<&str> {

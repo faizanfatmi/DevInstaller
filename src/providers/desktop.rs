@@ -451,6 +451,35 @@ mod tests {
     }
 
     #[test]
+    fn flatpak_install_targets_the_selected_remote_and_scope() {
+        let provider = SystemProvider {
+            backend: Backend::Flatpak,
+            program: "flatpak".into(),
+        };
+        let offer = flatpak_row(
+            "app/org.videolan.VLC/x86_64/stable\tVLC\t3.0.23\tflathub\tMedia player",
+            "user",
+            "",
+        )
+        .unwrap();
+        let command = provider
+            .desktop_command(&offer.key, Operation::Install)
+            .unwrap();
+        assert_eq!(
+            command.get_args().collect::<Vec<_>>(),
+            [
+                "install",
+                "--user",
+                "--noninteractive",
+                "-y",
+                "--",
+                "flathub",
+                "app/org.videolan.VLC/x86_64/stable"
+            ],
+        );
+    }
+
+    #[test]
     fn parses_winget_rows_with_an_empty_available_column() {
         let output = "Name       Id            Version Available Source\n-------------------------------------------------\nVLC media  VideoLAN.VLC  3.0.21            winget\n";
         let rows = winget_rows(output);

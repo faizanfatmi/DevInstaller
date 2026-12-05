@@ -14,7 +14,7 @@ use anyhow::{Context, Result, bail};
 
 use crate::catalog::{Backend, Key, Offer};
 
-pub(crate) use appstream::populate_icons;
+pub(crate) use appstream::populate_desktop_metadata;
 
 pub trait Provider: Send + Sync {
     fn label(&self) -> &'static str;
