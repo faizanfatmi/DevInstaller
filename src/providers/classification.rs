@@ -1,6 +1,6 @@
 use crate::catalog::{Backend, Kind, Offer};
 
-pub(super) fn classify(offer: &mut Offer, sections: &str) {
+pub(crate) fn classify(offer: &mut Offer, sections: &str) {
     if offer.kind != Kind::Package {
         return;
     }

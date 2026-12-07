@@ -47,13 +47,53 @@ pub fn download(
     dir: &Path,
     log: &Log<'_>,
 ) -> Result<PathBuf> {
+    download_payload(url, Some(sha256), format, dir, log)
+}
+
+pub fn download_appimage(
+    url: &str,
+    sha256: Option<&str>,
+    dir: &Path,
+    log: &Log<'_>,
+) -> Result<PathBuf> {
+    let path = download_payload(url, sha256, Format::AppImage, dir, log)?;
+    let mut header = [0; 20];
+    File::open(&path)?.read_exact(&mut header)?;
+    let expected_machine = match std::env::consts::ARCH {
+        "x86_64" => 62,
+        "x86" => 3,
+        "aarch64" => 183,
+        "arm" => 40,
+        "riscv64" => 243,
+        _ => bail!("AppImage validation is unavailable for this architecture"),
+    };
+    anyhow::ensure!(
+        &header[..4] == b"\x7fELF"
+            && &header[8..10] == b"AI"
+            && matches!(header[10], 1 | 2)
+            && header[5] == 1
+            && u16::from_le_bytes([header[18], header[19]]) == expected_machine,
+        "The download is not an AppImage for this architecture"
+    );
+    Ok(path)
+}
+
+fn download_payload(
+    url: &str,
+    sha256: Option<&str>,
+    format: Format,
+    dir: &Path,
+    log: &Log<'_>,
+) -> Result<PathBuf> {
     let uri: ureq::http::Uri = url.parse()?;
     anyhow::ensure!(
         uri.scheme_str() == Some("https") && uri.host().is_some(),
         "Installer URL must use HTTPS"
     );
     anyhow::ensure!(
-        sha256.len() == 64 && sha256.bytes().all(|b| b.is_ascii_hexdigit()),
+        sha256.is_none_or(
+            |sha256| sha256.len() == 64 && sha256.bytes().all(|b| b.is_ascii_hexdigit())
+        ),
         "Missing or invalid SHA-256 digest"
     );
     let client: ureq::Agent = ureq::Agent::config_builder()
@@ -105,9 +145,13 @@ pub fn download(
         }
     }
     let actual = format!("{:x}", digest.finalize());
-    verify_digest(&actual, sha256)?;
+    if let Some(sha256) = sha256 {
+        verify_digest(&actual, sha256)?;
+        log(format!("Verified download ({downloaded} bytes)"));
+    } else {
+        log(format!("Downloaded {downloaded} bytes · SHA-256 {actual}"));
+    }
     file.sync_all()?;
-    log(format!("Verified download ({downloaded} bytes)"));
     Ok(path)
 }
 

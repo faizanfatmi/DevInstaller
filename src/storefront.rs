@@ -1112,6 +1112,9 @@ impl StoreView {
                             .when(in_library, |row| {
                                 row.child(self.installed_action(index, offer, cx))
                             })
+                            .when_some(offer.unavailable.clone(), |row, reason| {
+                                row.child(badge(palette, reason, false))
+                            })
                             .when(!in_library, |row| {
                                 row.when(installed, |row| {
                                     row.child(badge(palette, "Installed", true))
@@ -1209,22 +1212,28 @@ impl StoreView {
     fn install_action(&self, product: &Product, choice: &Key, cx: &Context<Self>) -> AnyElement {
         let busy = self.loading || self.resolving_sources || self.working;
         let id = product.identity.clone();
-        let all_installed = product
+        let can_install = product
             .offers
             .iter()
-            .all(|offer| self.is_installed(&offer.key));
+            .any(|offer| offer.unavailable.is_none() && !self.is_installed(&offer.key));
         let label = if self.resolving_sources {
             "Checking sources…"
-        } else if all_installed {
+        } else if can_install {
+            "Install"
+        } else if product
+            .offers
+            .iter()
+            .any(|offer| self.is_installed(&offer.key))
+        {
             "Installed"
         } else {
-            "Install"
+            "Unavailable"
         };
         let install = primary("install", label).loading(self.resolving_sources);
         if product.offers.len() == 1 {
             let key = choice.clone();
             return install
-                .disabled(busy || all_installed)
+                .disabled(busy || !can_install)
                 .on_click(cx.listener(move |view, _, _, cx| {
                     view.install_from(&id, &key, cx);
                 }))
@@ -1240,6 +1249,8 @@ impl StoreView {
                 let installed = self.is_installed(key);
                 let label = if installed {
                     format!("{} · Installed", key.label())
+                } else if let Some(reason) = &offer.unavailable {
+                    format!("{} · {reason}", key.label())
                 } else if offer.version.is_empty() {
                     format!("Install from {}", key.label())
                 } else {
@@ -1252,18 +1263,23 @@ impl StoreView {
                 } else {
                     label
                 };
-                (key.clone(), label, installed)
+                (
+                    key.clone(),
+                    label,
+                    installed,
+                    installed || offer.unavailable.is_some(),
+                )
             })
             .collect::<Vec<_>>();
         install
             .disabled(busy)
             .dropdown_caret(true)
             .dropdown_menu_with_anchor(Corner::TopRight, move |mut menu, _, _| {
-                for (key, label, installed) in &sources {
+                for (key, label, installed, disabled) in &sources {
                     let (weak, id, key) = (weak.clone(), id.clone(), key.clone());
                     menu = menu.item(
                         PopupMenuItem::new(label.clone())
-                            .disabled(*installed)
+                            .disabled(*disabled)
                             .checked(*installed)
                             .on_click(move |_, _, cx| {
                                 let _ = weak.update(cx, |view, cx| {
@@ -1283,7 +1299,11 @@ impl StoreView {
             || self.resolving_sources
             || self.is_installed(key)
             || !self.details.as_ref().is_some_and(|product| {
-                product.identity == *id && product.offers.iter().any(|offer| offer.key == *key)
+                product.identity == *id
+                    && product
+                        .offers
+                        .iter()
+                        .any(|offer| offer.key == *key && offer.unavailable.is_none())
             })
         {
             return;

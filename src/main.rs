@@ -367,7 +367,13 @@ impl StoreView {
         let (Some(store), Some(product)) = (self.store.clone(), self.details.as_ref()) else {
             return;
         };
-        if self.page == Page::Installed || !matches!(product.identity, Identity::Component(_)) {
+        if self.page == Page::Installed
+            || (!matches!(product.identity, Identity::Component(_))
+                && !product
+                    .offers
+                    .iter()
+                    .any(|offer| offer.key.backend == Backend::AppImage))
+        {
             return;
         }
 

@@ -16,6 +16,7 @@ use anyhow::{Context, Result, bail};
 use crate::catalog::{Backend, Key, Offer};
 
 pub(crate) use appstream::populate_desktop_metadata;
+pub(crate) use classification::classify;
 
 pub trait Provider: Send + Sync {
     fn label(&self) -> &'static str;
@@ -50,17 +51,18 @@ pub struct Update {
 
 pub type Log<'a> = dyn Fn(String) + Send + Sync + 'a;
 
+#[derive(Clone)]
 pub struct SystemProvider {
     pub backend: Backend,
     program: PathBuf,
 }
 
 impl SystemProvider {
-    fn detect(backend: Backend, name: &str) -> Option<Self> {
+    pub(crate) fn detect(backend: Backend, name: &str) -> Option<Self> {
         executable(name).map(|program| Self { backend, program })
     }
 
-    fn command(&self) -> Command {
+    pub(crate) fn command(&self) -> Command {
         command(&self.program)
     }
 }

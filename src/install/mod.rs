@@ -1,3 +1,5 @@
+mod appimage_hub;
+mod flathub;
 mod payload;
 mod release;
 #[cfg(windows)]
@@ -32,6 +34,7 @@ pub struct Store {
     root: PathBuf,
     bin: PathBuf,
     releases: release::Releases,
+    appimages: Option<appimage_hub::Hub>,
 }
 
 #[derive(Clone, Debug)]
@@ -152,10 +155,23 @@ impl Store {
             root,
             bin,
             releases: release::Releases::default(),
+            appimages: cfg!(target_os = "linux").then(appimage_hub::Hub::default),
         };
         fs::create_dir_all(&store.root)?;
         store.db()?;
         Ok(store)
+    }
+
+    fn active_providers(&self) -> Vec<SystemProvider> {
+        let mut providers = self.providers.clone();
+        if self.appimages.is_some()
+            && !providers
+                .iter()
+                .any(|provider| provider.backend == Backend::Flatpak)
+        {
+            providers.extend(SystemProvider::detect(Backend::Flatpak, "flatpak"));
+        }
+        providers
     }
 
     fn db(&self) -> Result<Connection> {
@@ -192,9 +208,13 @@ impl Store {
             .map(|recipe| recipe.offer.clone())
             .collect();
         std::thread::scope(|scope| {
+            let hub = self
+                .appimages
+                .as_ref()
+                .map(|hub| scope.spawn(move || hub.entries()));
             let requests: Vec<_> = self
-                .providers
-                .iter()
+                .active_providers()
+                .into_iter()
                 .map(|provider| {
                     (
                         provider.label(),
@@ -209,6 +229,20 @@ impl Store {
                     Err(_) => result
                         .messages
                         .push(format!("{label} search stopped unexpectedly")),
+                }
+            }
+            if let Some(hub) = hub {
+                match hub.join() {
+                    Ok(Ok(entries)) => offers.extend(
+                        entries
+                            .iter()
+                            .map(|entry| entry.offer(&self.catalog))
+                            .filter(|offer| query.is_empty() || offer.matches(query)),
+                    ),
+                    Ok(Err(error)) => result.messages.push(format!("AppImageHub · {error:#}")),
+                    Err(_) => result
+                        .messages
+                        .push("AppImageHub search stopped unexpectedly".into()),
                 }
             }
         });
@@ -233,14 +267,55 @@ impl Store {
     }
 
     pub fn sources_for(&self, product: Product) -> Product {
-        let Identity::Component(component) = &product.identity else {
+        let additional = std::thread::scope(|scope| {
+            let appimages = scope.spawn(|| self.linked_appimages(&product));
+            let mut sources = match &product.identity {
+                Identity::Component(component) => self.linked_sources(&product, component),
+                Identity::Source(_) => Vec::new(),
+            };
+            sources.extend(appimages.join().unwrap_or_default());
+            sources
+        });
+        if additional.is_empty() {
             return product;
-        };
+        }
+        let mut offers = additional;
+        offers.extend(product.offers);
+        self.catalog
+            .products(offers)
+            .pop()
+            .expect("matching sources form a product")
+    }
+
+    fn linked_appimages(&self, product: &Product) -> Vec<Offer> {
+        if let Some(hub) = &self.appimages
+            && let Ok(entries) = hub.entries()
+        {
+            return entries
+                .iter()
+                .filter(|entry| entry.matches(&self.catalog, &product.identity))
+                .map(|entry| {
+                    let mut offer = entry.offer(&self.catalog);
+                    match entry.asset() {
+                        Ok(asset) => offer.version = asset.version,
+                        Err(_) => {
+                            offer.unavailable =
+                                Some("No compatible AppImage download is available".into())
+                        }
+                    }
+                    offer
+                })
+                .collect();
+        }
+        Vec::new()
+    }
+
+    fn linked_sources(&self, product: &Product, component: &str) -> Vec<Offer> {
         let name = &product.preferred().name;
         let mut additional = std::thread::scope(|scope| {
             let requests: Vec<_> = self
-                .providers
-                .iter()
+                .active_providers()
+                .into_iter()
                 .filter(|provider| {
                     provider.backend == Backend::Flatpak
                         || !product
@@ -254,7 +329,7 @@ impl Store {
                         .source_ids(component, provider.backend)
                         .collect();
                     if provider.backend == Backend::Flatpak {
-                        queries.insert(component.as_str());
+                        queries.insert(component);
                     } else if queries.is_empty() && provider.backend <= Backend::Zypper {
                         queries.insert(name.as_str());
                     }
@@ -276,18 +351,27 @@ impl Store {
                 .collect::<Vec<_>>()
         });
         providers::populate_desktop_metadata(&mut additional);
+        if self.appimages.is_some()
+            && !product
+                .offers
+                .iter()
+                .chain(&additional)
+                .any(|offer| offer.key.backend == Backend::Flatpak && offer.key.origin == "flathub")
+            && let Ok(Some(mut offer)) = flathub::offer(component)
+        {
+            if !self
+                .providers
+                .iter()
+                .any(|provider| provider.backend <= Backend::Zypper)
+                && SystemProvider::detect(Backend::Flatpak, "flatpak").is_none()
+            {
+                offer.unavailable = Some("Flatpak is unavailable on this system".into());
+            }
+            additional.push(offer);
+        }
         additional.extend(self.catalog.recipes().map(|recipe| recipe.offer.clone()));
         additional.retain(|offer| self.catalog.identity(offer) == product.identity);
-
-        if additional.is_empty() {
-            return product;
-        }
-        let mut offers = product.offers;
-        offers.extend(additional);
-        self.catalog
-            .products(offers)
-            .pop()
-            .expect("matching sources form a product")
+        additional
     }
 
     pub fn inventory(&self, include_updates: bool) -> Snapshot {
@@ -303,6 +387,16 @@ impl Store {
                         && !receipt.removing
                         && receipt.check.as_ref().is_none_or(|file| file.exists())
                     {
+                        if include_updates
+                            && appimage_hub::is_key(&receipt.offer.key)
+                            && let Ok((offer, _)) = self.hub_asset(&receipt.offer.key)
+                            && is_newer(&offer.version, &receipt.offer.version)
+                        {
+                            snapshot.updates.push(Update {
+                                installed: receipt.offer.clone(),
+                                available: offer.version,
+                            });
+                        }
                         if include_updates
                             && let Some(recipe) = self
                                 .catalog
@@ -331,8 +425,8 @@ impl Store {
         }
         std::thread::scope(|scope| {
             let requests: Vec<_> = self
-                .providers
-                .iter()
+                .active_providers()
+                .into_iter()
                 .map(|provider| {
                     (
                         provider.label(),
@@ -384,11 +478,34 @@ impl Store {
         for message in messages {
             log(message);
         }
-        if let Some(provider) = self
-            .providers
-            .iter()
-            .find(|provider| provider.backend == key.backend)
-        {
+        let mut provider = self
+            .active_providers()
+            .into_iter()
+            .find(|provider| provider.backend == key.backend);
+        if operation == Operation::Install && flathub::is_user_key(key) {
+            providers::validate_id(&key.id)?;
+            if provider.is_none() {
+                let native = self
+                    .providers
+                    .iter()
+                    .find(|provider| provider.backend <= Backend::Zypper)
+                    .context("Flatpak is unavailable on this system")?;
+                log("Installing the Flatpak package manager".into());
+                native.apply(
+                    &Key::new(native.backend, "flatpak"),
+                    Operation::Install,
+                    log,
+                )?;
+                provider = SystemProvider::detect(Backend::Flatpak, "flatpak");
+            }
+            flathub::ensure_remote(
+                provider
+                    .as_ref()
+                    .context("Flatpak could not be started after setup")?,
+                log,
+            )?;
+        }
+        if let Some(provider) = provider {
             let source = serde_json::to_string(key)?;
             db.execute("INSERT INTO jobs VALUES (?1, ?2) ON CONFLICT(source) DO UPDATE SET operation=excluded.operation",
                 params![source, operation.label()])?;
@@ -402,6 +519,33 @@ impl Store {
         }
         if operation == Operation::Remove {
             return self.remove(&db, key, log);
+        }
+        if appimage_hub::is_key(key) {
+            let (offer, asset) = self.hub_asset(key)?;
+            if operation == Operation::Update {
+                let installed =
+                    Self::receipt(&db, key)?.context("Installation record no longer exists")?;
+                anyhow::ensure!(
+                    is_newer(&offer.version, &installed.offer.version),
+                    "No newer compatible asset is available"
+                );
+            }
+            let stage = tempfile::tempdir_in(&self.root)?;
+            let payload =
+                payload::download_appimage(&asset.url, asset.sha256.as_deref(), stage.path(), log)?;
+            let filename = format!("{}.AppImage", key.id);
+            return self.install(
+                &db,
+                offer,
+                InstallRequest {
+                    source: &payload,
+                    format: Format::AppImage,
+                    executable: Some(&filename),
+                    check: None,
+                    elevate: false,
+                },
+                log,
+            );
         }
         let recipe = self
             .catalog
@@ -440,6 +584,22 @@ impl Store {
             },
             log,
         )
+    }
+
+    fn hub_asset(&self, key: &Key) -> Result<(Offer, appimage_hub::Asset)> {
+        let entries = self
+            .appimages
+            .as_ref()
+            .context("AppImageHub is unavailable on this platform")?
+            .entries()?;
+        let entry = entries
+            .iter()
+            .find(|entry| entry.name() == key.id)
+            .context("The AppImageHub entry is unavailable")?;
+        let mut offer = entry.offer(&self.catalog);
+        let asset = entry.asset()?;
+        offer.version.clone_from(&asset.version);
+        Ok((offer, asset))
     }
 
     pub fn apply_local(&self, file: &LocalFile, log: &Log<'_>) -> Result<()> {
@@ -485,7 +645,7 @@ impl Store {
     }
 
     pub fn removable(&self, key: &Key) -> bool {
-        self.providers
+        self.active_providers()
             .iter()
             .any(|provider| provider.backend == key.backend)
             || self
@@ -759,8 +919,8 @@ impl Store {
         for (source, action) in interrupted {
             let key: Key = serde_json::from_str(&source)?;
             if let Some(provider) = self
-                .providers
-                .iter()
+                .active_providers()
+                .into_iter()
                 .find(|provider| provider.backend == key.backend)
             {
                 let installed = match provider.installed() {
@@ -887,6 +1047,7 @@ mod tests {
             root: dir.path().to_path_buf(),
             bin: dir.path().join("bin"),
             releases: release::Releases::default(),
+            appimages: None,
         };
         (dir, store)
     }

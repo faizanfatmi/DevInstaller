@@ -124,6 +124,8 @@ pub struct Offer {
     pub component: Option<String>,
     #[serde(default)]
     pub icon: Option<PathBuf>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unavailable: Option<String>,
 }
 
 impl Offer {
@@ -136,6 +138,7 @@ impl Offer {
             kind: Kind::Package,
             component: None,
             icon: None,
+            unavailable: None,
         }
     }
 
@@ -254,6 +257,22 @@ impl Catalog {
             .flat_map(|alias| &alias.sources)
             .filter(move |key| key.backend == backend)
             .map(|key| key.id.as_str())
+    }
+
+    pub(crate) fn component_for_appimage(&self, name: &str) -> Option<&str> {
+        let mut matches = self.data.aliases.iter().filter(|alias| {
+            alias
+                .id
+                .rsplit('.')
+                .next()
+                .is_some_and(|id| id.eq_ignore_ascii_case(name))
+                || alias
+                    .sources
+                    .iter()
+                    .any(|key| key.id.eq_ignore_ascii_case(name))
+        });
+        let alias = matches.next()?;
+        matches.next().is_none().then_some(alias.id.as_str())
     }
 
     pub fn products(&self, offers: impl IntoIterator<Item = Offer>) -> Vec<Product> {
