@@ -141,7 +141,7 @@ fn component(xml: &str) -> Option<Component> {
                 }
             }
             Event::Text(text) => {
-                let decoded = text.xml_content().ok()?;
+                let decoded = text.xml11_content().ok()?;
                 let text = quick_xml::escape::unescape(&decoded).ok()?.into_owned();
                 match field.as_slice() {
                     b"id" => value.id = text,
@@ -422,8 +422,7 @@ fn launcher_owner(backend: Backend, line: &str) -> Option<(&str, &str)> {
         }
         _ => return None,
     };
-    (super::validate_id(package).is_ok() && Path::new(path).is_absolute())
-        .then_some((path, package))
+    (super::validate_id(package).is_ok() && path.starts_with('/')).then_some((path, package))
 }
 
 fn desktop_component_id(path: &Path) -> Option<&str> {
