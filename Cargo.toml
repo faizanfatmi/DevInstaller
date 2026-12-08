@@ -35,7 +35,7 @@ directories = "6"
 gpui = { version = "=0.2.2", optional = true }
 gpui-component = { version = "=0.5.0", optional = true }
 gpui-component-assets = { version = "=0.5.0", optional = true }
-quick-xml = "0.41"
+quick-xml = "0.42"
 rusqlite = { version = "0.41", features = ["bundled"] }
 # Embed the GPUI assets even when launching a debug build.
 rust-embed = { version = "8", features = ["debug-embed"], optional = true }
