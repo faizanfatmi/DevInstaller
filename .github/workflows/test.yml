@@ -1,0 +1,33 @@
+name: Rust tests
+
+on:
+  workflow_call:
+    inputs:
+      all-pushed:
+        type: boolean
+        default: false
+      revision:
+        type: string
+        default: ''
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.revision || github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Check formatting
+        run: cargo fmt --all -- --check
+      - name: Run tests
+        env:
+          ALL_PUSHED: ${{ inputs.all-pushed }}
+        run: |
+          git show "$GITHUB_SHA:scripts/ci.py" > "$RUNNER_TEMP/ci.py"
+          python3 "$RUNNER_TEMP/ci.py" test "$ALL_PUSHED"

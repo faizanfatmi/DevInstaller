@@ -1,0 +1,11 @@
+[
+  {"runner":"ubuntu-22.04","target":"x86_64-unknown-linux-gnu","slug":"linux-x86_64","linuxdeploy":"x86_64","pr":true},
+  {"runner":"ubuntu-22.04-arm","target":"aarch64-unknown-linux-gnu","slug":"linux-arm64","linuxdeploy":"aarch64"},
+  {"runner":"ubuntu-22.04","target":"i686-unknown-linux-gnu","slug":"linux-x86","linuxdeploy":"i386","container":"linux/386"},
+  {"runner":"ubuntu-22.04","target":"armv7-unknown-linux-gnueabihf","slug":"linux-armv7","linuxdeploy":"armhf","container":"linux/arm/v7"},
+  {"runner":"windows-2025","target":"x86_64-pc-windows-msvc","slug":"windows-x86_64","pr":true},
+  {"runner":"windows-2025","target":"i686-pc-windows-msvc","slug":"windows-x86"},
+  {"runner":"windows-11-arm","target":"aarch64-pc-windows-msvc","slug":"windows-arm64"},
+  {"runner":"macos-15-intel","target":"x86_64-apple-darwin","slug":"macos-x86_64"},
+  {"runner":"macos-15","target":"aarch64-apple-darwin","slug":"macos-arm64","pr":true}
+]

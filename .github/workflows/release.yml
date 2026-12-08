@@ -1,0 +1,37 @@
+name: Release DevInstaller
+
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  plan:
+    runs-on: ubuntu-24.04
+    outputs:
+      releases: ${{ steps.plan.outputs.releases }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Find release markers in pushed commits
+        id: plan
+        run: python3 scripts/ci.py release-plan
+
+  release:
+    name: v${{ matrix.release.version }}
+    needs: plan
+    if: needs.plan.outputs.releases != '[]'
+    permissions:
+      contents: write
+    strategy:
+      fail-fast: false
+      matrix:
+        release: ${{ fromJSON(needs.plan.outputs.releases) }}
+    uses: ./.github/workflows/release-one.yml
+    with:
+      revision: ${{ matrix.release.revision }}
+      version: ${{ matrix.release.version }}

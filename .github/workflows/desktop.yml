@@ -1,0 +1,122 @@
+name: Desktop builds
+
+on:
+  workflow_call:
+    inputs:
+      package:
+        type: boolean
+        default: false
+      revision:
+        type: string
+        default: ''
+      version:
+        type: string
+        default: ''
+
+permissions:
+  contents: read
+
+jobs:
+  targets:
+    runs-on: ubuntu-24.04
+    outputs:
+      include: ${{ steps.matrix.outputs.include }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Select build targets
+        id: matrix
+        env:
+          PACKAGE: ${{ inputs.package }}
+        run: |
+          targets=$(jq -c --argjson package "$PACKAGE" \
+            'map(select($package or .pr == true))' .github/desktop-targets.json)
+          echo "include=$targets" >> "$GITHUB_OUTPUT"
+
+  build:
+    name: ${{ matrix.slug }}
+    needs: targets
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: ${{ matrix.container == 'linux/arm/v7' && 120 || 60 }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.targets.outputs.include) }}
+    env:
+      RUST_TARGET: ${{ matrix.target }}
+      LINUXDEPLOY_ARCH: ${{ matrix.linuxdeploy }}
+      RELEASE_VERSION: ${{ inputs.version }}
+      ARTIFACT_SLUG: ${{ matrix.slug }}
+      BUILD_CONTAINER: ${{ matrix.container }}
+      PACKAGE: ${{ inputs.package }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.revision || github.sha }}
+          fetch-depth: ${{ inputs.revision != '' && '0' || '1' }}
+          persist-credentials: false
+      - name: Load build helpers
+        shell: bash
+        run: |
+          mkdir -p "$RUNNER_TEMP/devinstaller-ci"
+          for script in ci.py linux-build.sh package-macos.sh; do
+            git show "$GITHUB_SHA:scripts/$script" > "$RUNNER_TEMP/devinstaller-ci/$script"
+          done
+      - uses: actions/setup-python@v7
+        if: inputs.version != ''
+        with:
+          python-version: '3.13'
+      - name: Apply release version
+        if: inputs.version != ''
+        shell: bash
+        run: python "$RUNNER_TEMP/devinstaller-ci/ci.py" set-version "$RELEASE_VERSION"
+      - uses: docker/setup-qemu-action@v3
+        if: matrix.container == 'linux/arm/v7'
+        with:
+          platforms: arm
+      - name: Build for 32-bit Linux
+        if: matrix.container != ''
+        shell: bash
+        run: |
+          channel=$(sed -n 's/^channel = "\([^"]*\)"/\1/p' rust-toolchain.toml)
+          docker run --rm --platform "$BUILD_CONTAINER" \
+            -v "$PWD:/src" -v "$RUNNER_TEMP/devinstaller-ci:/ci:ro" -w /src \
+            -e RUST_TARGET -e ARTIFACT_SLUG -e LINUXDEPLOY_ARCH -e RELEASE_VERSION -e PACKAGE \
+            "rust:$channel-bookworm" bash /ci/linux-build.sh
+      - name: Build for native Linux
+        if: runner.os == 'Linux' && matrix.container == ''
+        shell: bash
+        run: bash "$RUNNER_TEMP/devinstaller-ci/linux-build.sh"
+      - name: Build for Windows or macOS
+        if: runner.os != 'Linux'
+        shell: bash
+        run: |
+          rustup target add "$RUST_TARGET"
+          if [[ "$PACKAGE" == true ]]; then
+            cargo test --locked --release --target "$RUST_TARGET" --lib --no-default-features
+          fi
+          cargo build --locked --release --target "$RUST_TARGET"
+      - name: Package Windows ZIP
+        if: inputs.package && runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Path dist, dist/DevInstaller
+          Copy-Item "target/$env:RUST_TARGET/release/devinstaller.exe" dist/DevInstaller/DevInstaller.exe
+          Copy-Item LICENSE, README.md dist/DevInstaller
+          $prefix = if ($env:RELEASE_VERSION) { "DevInstaller-v$env:RELEASE_VERSION" } else { "DevInstaller" }
+          Compress-Archive -Path dist/DevInstaller -DestinationPath "dist/$prefix-$env:ARTIFACT_SLUG.zip"
+      - name: Package macOS disk image
+        if: inputs.package && runner.os == 'macOS'
+        shell: bash
+        run: bash "$RUNNER_TEMP/devinstaller-ci/package-macos.sh"
+      - name: Upload package
+        if: inputs.package
+        uses: actions/upload-artifact@v7
+        with:
+          name: devinstaller-${{ inputs.revision || github.sha }}-${{ matrix.slug }}
+          path: |
+            dist/*.AppImage
+            dist/*.dmg
+            dist/*.zip
+          if-no-files-found: error

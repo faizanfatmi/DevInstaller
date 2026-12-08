@@ -1,0 +1,51 @@
+name: Build and publish a version
+
+on:
+  workflow_call:
+    inputs:
+      revision:
+        type: string
+        required: true
+      version:
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    uses: ./.github/workflows/test.yml
+    with:
+      revision: ${{ inputs.revision }}
+
+  package:
+    uses: ./.github/workflows/desktop.yml
+    with:
+      package: true
+      revision: ${{ inputs.revision }}
+      version: ${{ inputs.version }}
+
+  publish:
+    needs: [test, package]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    concurrency:
+      group: release-${{ inputs.version }}
+      cancel-in-progress: false
+    env:
+      GH_TOKEN: ${{ github.token }}
+      RELEASE_VERSION: ${{ inputs.version }}
+      REVISION: ${{ inputs.revision }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: devinstaller-${{ inputs.revision }}-*
+          path: release
+          merge-multiple: true
+      - name: Publish tagged release with checksums
+        run: bash scripts/publish-release.sh

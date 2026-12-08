@@ -27,6 +27,24 @@ cargo run --locked
 cargo test --locked --lib --no-default-features
 ```
 
-GitHub Actions runs native builds and publishes AppImage, Windows ZIP, and macOS DMG workflow artifacts. The current macOS bundle is ad-hoc signed. Rust code in this repository forbids unsafe code. GPUI and other dependencies handle platform APIs behind their own interfaces.
+Rust code in this repository forbids unsafe code. GPUI and other dependencies handle platform APIs behind their own interfaces.
+
+## Continuous integration
+
+Pushes run the Rust tests for each newly pushed Rust commit and a RustSec audit for each distinct dependency lockfile. Pull requests run tests, RustSec, and a desktop build for each OS. CodeQL scans Rust on pushes and pull requests. Dependabot checks Cargo dependencies and GitHub Actions weekly.
+
+Builds on `main` test and upload installable workflow artifacts for the full desktop matrix.
+
+| Platform | Architectures | Package |
+| --- | --- | --- |
+| Linux | x86-64, x86 (32-bit), ARM64, ARMv7 (32-bit) | AppImage |
+| Windows | x86-64, x86 (32-bit), ARM64 | ZIP |
+| macOS | Intel x86-64, Apple Silicon ARM64 | DMG |
+
+The macOS bundle is ad-hoc signed. Modern macOS supports 64-bit apps, and the supported Windows desktop ARM target is ARM64.
+
+## Releases
+
+To publish a version, put `release:1.3.0` on its own line in a commit message that reaches `main`. The workflow also accepts `relase:` and prerelease versions such as `1.3.0-rc.1`. Each marked commit is tested and packaged at its own revision with the requested version. GitHub publishes the `v1.3.0` tag and release once the full matrix succeeds. The release includes a `SHA256SUMS` file. Use a new version for each release.
 
 Licensed under [GPLv3](LICENSE).

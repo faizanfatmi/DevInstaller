@@ -1,0 +1,52 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+apt=(apt-get)
+if [[ $EUID != 0 ]]; then
+  apt=(sudo apt-get)
+fi
+
+"${apt[@]}" update
+"${apt[@]}" install -y --no-install-recommends \
+  ca-certificates clang curl file libfontconfig1-dev libssl-dev libwayland-dev \
+  libx11-xcb-dev libxkbcommon-dev libxkbcommon-x11-dev libvulkan-dev
+
+rustup target add "$RUST_TARGET"
+if [[ "$PACKAGE" == true && "$RUST_TARGET" == x86_64-unknown-linux-gnu ]]; then
+  cargo test --locked --release --target "$RUST_TARGET" --all-targets
+elif [[ "$PACKAGE" == true ]]; then
+  cargo test --locked --release --target "$RUST_TARGET" --lib --no-default-features
+fi
+cargo build --locked --release --target "$RUST_TARGET"
+if [[ "$PACKAGE" != true ]]; then
+  exit 0
+fi
+
+case "$LINUXDEPLOY_ARCH" in
+  x86_64) checksum=c20cd71e3a4e3b80c3483cef793cda3f4e990aca14014d23c544ca3ce1270b4d ;;
+  aarch64) checksum=620095110d693282b8ebeb244a95b5e911cf8f65f76c88b4b47d16ae6346fcff ;;
+  i386) checksum=a2a88d142aac42db779483ca07c10dbf318b27f514691107fc88a202faae17b5 ;;
+  armhf) checksum=e359161979fa4bee50b92ce7102fb510299caebf34f711d983fba7a8f4bb1c2e ;;
+  *) echo "Unknown linuxdeploy architecture: $LINUXDEPLOY_ARCH" >&2; exit 1 ;;
+esac
+tool_dir=$(mktemp -d)
+trap 'rm -rf "$tool_dir"' EXIT
+curl --fail --show-error --location --retry 3 \
+  "https://github.com/linuxdeploy/linuxdeploy/releases/download/1-alpha-20251107-1/linuxdeploy-$LINUXDEPLOY_ARCH.AppImage" \
+  -o "$tool_dir/linuxdeploy.AppImage"
+echo "$checksum  $tool_dir/linuxdeploy.AppImage" | sha256sum -c -
+chmod +x "$tool_dir/linuxdeploy.AppImage"
+install -m644 logo.png "$tool_dir/io.devinstaller.DevInstaller.png"
+
+mkdir -p dist
+cd dist
+install -Dm644 ../packaging/io.devinstaller.DevInstaller.metainfo.xml \
+  AppDir/usr/share/metainfo/io.devinstaller.DevInstaller.appdata.xml
+artifact="DevInstaller${RELEASE_VERSION:+-v$RELEASE_VERSION}-$ARTIFACT_SLUG.AppImage"
+APPIMAGE_EXTRACT_AND_RUN=1 NO_STRIP=1 OUTPUT="$artifact" "$tool_dir/linuxdeploy.AppImage" \
+  --appdir AppDir \
+  --executable "../target/$RUST_TARGET/release/devinstaller" \
+  --desktop-file ../packaging/io.devinstaller.DevInstaller.desktop \
+  --icon-file "$tool_dir/io.devinstaller.DevInstaller.png" \
+  --output appimage
+test -x "$artifact"
