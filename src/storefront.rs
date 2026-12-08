@@ -1,5 +1,5 @@
 use devinstaller::{
-    catalog::{Offer, Product},
+    catalog::{Offer, Product, Screenshot},
     providers::Update,
 };
 use gpui::{
@@ -173,7 +173,10 @@ impl StoreView {
             .collect();
         self.featured_results.sort_by_cached_key(|&index| {
             let product = &self.snapshot.products[index];
-            (product.icon().is_none(), discovery_priority(product))
+            (
+                product.icon().is_none() && product.remote_icon().is_none(),
+                discovery_priority(product),
+            )
         });
         self.featured_results.truncate(6);
     }
@@ -324,7 +327,7 @@ impl StoreView {
                                 Button::new("refresh")
                                     .ghost()
                                     .rounded(px(999.))
-                                    .icon(Icon::empty().path("icons/refresh.svg"))
+                                    .icon(IconName::Redo)
                                     .tooltip("Refresh")
                                     .loading(self.loading && self.details.is_some())
                                     .disabled(self.loading || self.working)
@@ -968,7 +971,7 @@ impl StoreView {
         let choice = selected.key.clone();
         let version = (!selected.version.is_empty()).then(|| selected.version.clone());
         let in_library = self.page == Page::Installed;
-        let screenshots = product_screenshots(product);
+        let screenshots = product.screenshots();
         div()
             .w_full()
             .max_w(px(920.))
@@ -1176,18 +1179,25 @@ impl StoreView {
                             .rounded(px(999.))
                             .icon(IconName::ChevronLeft)
                             .tooltip("Previous screenshot")
+                            .disabled(count == 1)
                             .on_click(cx.listener(move |view, _, _, cx| {
                                 view.screenshot_index = (view.screenshot_index + count - 1) % count;
                                 cx.notify();
                             })),
                     )
                     .child(
-                        img(screenshot.asset)
+                        img(screenshot.url.as_str())
                             .w_full()
                             .h(px(312.))
                             .min_w_0()
                             .object_fit(ObjectFit::Contain)
-                            .rounded(px(9.)),
+                            .rounded(px(9.))
+                            .with_fallback(|| {
+                                div()
+                                    .text_sm()
+                                    .child("Screenshot unavailable")
+                                    .into_any_element()
+                            }),
                     )
                     .child(
                         Button::new("next-screenshot")
@@ -1195,18 +1205,21 @@ impl StoreView {
                             .rounded(px(999.))
                             .icon(IconName::ChevronRight)
                             .tooltip("Next screenshot")
+                            .disabled(count == 1)
                             .on_click(cx.listener(move |view, _, _, cx| {
                                 view.screenshot_index = (view.screenshot_index + 1) % count;
                                 cx.notify();
                             })),
                     ),
             )
-            .child(
-                div()
-                    .text_xs()
-                    .text_color(palette.muted())
-                    .child(screenshot.credit),
-            )
+            .when(!screenshot.caption.is_empty(), |gallery| {
+                gallery.child(
+                    div()
+                        .text_xs()
+                        .text_color(palette.muted())
+                        .child(screenshot.caption.clone()),
+                )
+            })
     }
 
     fn install_action(&self, product: &Product, choice: &Key, cx: &Context<Self>) -> AnyElement {
@@ -1422,7 +1435,7 @@ fn show_more(cx: &Context<StoreView>) -> Div {
 }
 
 fn feature_art(palette: Palette, product: Option<&Product>) -> Div {
-    if let Some(screenshot) = product.and_then(|product| product_screenshots(product).first()) {
+    if let Some(screenshot) = product.and_then(|product| product.screenshots().first()) {
         return div()
             .w(relative(0.56))
             .max_w(px(580.))
@@ -1431,7 +1444,7 @@ fn feature_art(palette: Palette, product: Option<&Product>) -> Div {
             .justify_center()
             .pr_8()
             .child(
-                img(screenshot.asset)
+                img(screenshot.url.as_str())
                     .w_full()
                     .h(px(208.))
                     .object_fit(ObjectFit::Contain),
@@ -1548,76 +1561,6 @@ fn feature_art(palette: Palette, product: Option<&Product>) -> Div {
         )
 }
 
-const APP_ARTWORK: [(&str, &str); 6] = [
-    ("org.gimp.GIMP", "branding/gimp.png"),
-    ("org.mozilla.firefox", "branding/firefox.png"),
-    ("org.videolan.VLC", "branding/vlc.png"),
-    ("org.blender.Blender", "branding/blender.png"),
-    ("org.inkscape.Inkscape", "branding/inkscape.png"),
-    ("io.neovim.nvim", "branding/neovim.png"),
-];
-
-struct Screenshot {
-    asset: &'static str,
-    credit: &'static str,
-}
-
-fn product_screenshots(product: &Product) -> &'static [Screenshot] {
-    if component_id(product) == "org.gimp.GIMP" {
-        &[
-            Screenshot {
-                asset: "branding/gimp-preview-1.png",
-                credit: "ZeMarmot illustration by Aryeom · CC BY-SA 4.0",
-            },
-            Screenshot {
-                asset: "branding/gimp-preview-2.png",
-                credit: "Gull photograph by Iana · CC BY-SA 4.0",
-            },
-        ]
-    } else {
-        &[]
-    }
-}
-
-pub(super) fn embedded_asset(path: &str) -> Option<&'static [u8]> {
-    Some(match path {
-        "icons/refresh.svg" => include_bytes!("../assets/refresh.svg"),
-        "branding/logo.png" => include_bytes!("../logo.png"),
-        "branding/neovim.png" => include_bytes!("../assets/neovim.png"),
-        "branding/gimp.png" => include_bytes!("../assets/gimp.png"),
-        "branding/gimp-preview-1.png" => include_bytes!("../assets/gimp-preview-1.png"),
-        "branding/gimp-preview-2.png" => include_bytes!("../assets/gimp-preview-2.png"),
-        "branding/vlc.png" => include_bytes!("../assets/vlc.png"),
-        "branding/firefox.png" => include_bytes!("../assets/firefox.png"),
-        "branding/blender.png" => include_bytes!("../assets/blender.png"),
-        "branding/inkscape.png" => include_bytes!("../assets/inkscape.png"),
-        "branding/bash.png" => include_bytes!("../assets/bash.png"),
-        "branding/clang.png" => include_bytes!("../assets/clang.png"),
-        "branding/cmake.png" => include_bytes!("../assets/cmake.png"),
-        "branding/docker.png" => include_bytes!("../assets/docker.png"),
-        "branding/gcc.png" => include_bytes!("../assets/gcc.png"),
-        "branding/git.png" => include_bytes!("../assets/git.png"),
-        "branding/go.png" => include_bytes!("../assets/go.png"),
-        "branding/java.png" => include_bytes!("../assets/java.png"),
-        "branding/mysql.png" => include_bytes!("../assets/mysql.png"),
-        "branding/node.png" => include_bytes!("../assets/node.png"),
-        "branding/postgres.png" => include_bytes!("../assets/postgres.png"),
-        "branding/python.png" => include_bytes!("../assets/python.png"),
-        "branding/redis.png" => include_bytes!("../assets/redis.png"),
-        "branding/ruby.png" => include_bytes!("../assets/ruby.png"),
-        "branding/rust.png" => include_bytes!("../assets/rust.png"),
-        "branding/sqlite.png" => include_bytes!("../assets/sqlite.png"),
-        _ => return None,
-    })
-}
-
-fn component_id(product: &Product) -> &str {
-    match &product.identity {
-        Identity::Component(id) => id,
-        Identity::Source(_) => "",
-    }
-}
-
 fn is_featured(product: &Product) -> bool {
     catalog_kind(product).is_app()
 }
@@ -1660,54 +1603,21 @@ fn best_summary(product: &Product) -> &str {
 }
 
 fn software_icon(palette: Palette, product: &Product, edge: f32) -> Div {
-    let name = product_name(product);
-    let artwork = APP_ARTWORK
-        .iter()
-        .find_map(|(id, asset)| (*id == component_id(product)).then_some(*asset));
-    let path = product.offers.iter().find_map(|offer| offer.icon.as_ref());
-    let source = path.map(|path| path.clone().into()).or_else(|| {
-        artwork
-            .or_else(|| product.offers.iter().find_map(package_artwork))
-            .map(Into::into)
-    });
-    software_tile(palette, source, name, edge)
+    let source = product
+        .icon()
+        .cloned()
+        .map(Into::into)
+        .or_else(|| product.remote_icon().map(Into::into));
+    software_tile(palette, source, product_name(product), edge)
 }
 
 fn offer_icon(palette: Palette, offer: &Offer, edge: f32) -> Div {
     let source = offer
         .icon
-        .as_ref()
-        .map(|path| path.clone().into())
-        .or_else(|| package_artwork(offer).map(Into::into));
+        .clone()
+        .map(Into::into)
+        .or_else(|| offer.remote_icon.as_deref().map(Into::into));
     software_tile(palette, source, &offer.name, edge)
-}
-
-fn package_artwork(offer: &Offer) -> Option<&'static str> {
-    Some(
-        match offer.key.native_name().to_ascii_lowercase().as_str() {
-            "bash" => "branding/bash.png",
-            "clang" | "llvm.clang" => "branding/clang.png",
-            "cmake" | "kitware.cmake" => "branding/cmake.png",
-            "docker" | "docker-ce" | "docker.dockerdesktop" | "docker-desktop" => {
-                "branding/docker.png"
-            }
-            "gcc" => "branding/gcc.png",
-            "git" | "git.git" => "branding/git.png",
-            "go" | "golang" | "go.go" => "branding/go.png",
-            "jdk-openjdk" | "jre-openjdk" | "openjdk" | "openjdk-17-jdk" | "openjdk-21-jdk" => {
-                "branding/java.png"
-            }
-            "mysql" | "mysql.server" | "mysql-server" => "branding/mysql.png",
-            "node" | "nodejs" | "openjs.nodejs" | "openjs.nodejs.lts" => "branding/node.png",
-            "postgresql" | "postgresql.postgresql" => "branding/postgres.png",
-            "python" | "python3" => "branding/python.png",
-            "redis" | "redis.redis" => "branding/redis.png",
-            "ruby" | "rubyinstallerteam.ruby" => "branding/ruby.png",
-            "rust" | "rustup" | "rustlang.rustup" => "branding/rust.png",
-            "sqlite" | "sqlite3" | "sqlite.sqlite" => "branding/sqlite.png",
-            _ => return None,
-        },
-    )
 }
 
 fn software_tile(

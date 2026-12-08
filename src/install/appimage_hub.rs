@@ -7,7 +7,7 @@ use anyhow::{Context, Result};
 use serde::Deserialize;
 use ureq::ResponseExt;
 
-use crate::catalog::{Backend, Catalog, Identity, Key, Kind, Offer};
+use crate::catalog::{Backend, Catalog, Identity, Key, Kind, Offer, Screenshot};
 
 const FEED: &str = "https://appimage.github.io/feed.json";
 const ORIGIN: &str = "AppImageHub";
@@ -34,6 +34,7 @@ pub(super) struct Entry {
     description: Option<String>,
     links: Option<Vec<Link>>,
     icons: Option<Vec<String>>,
+    screenshots: Option<Vec<String>>,
     categories: Option<Vec<Option<String>>>,
 }
 
@@ -133,6 +134,21 @@ impl Entry {
         key.origin = ORIGIN.to_owned();
         let mut offer = Offer::new(key, self.name.replace('_', " "), "");
         offer.component = self.component(catalog).map(str::to_owned);
+        offer.remote_icon = self
+            .icons
+            .iter()
+            .flatten()
+            .find_map(|path| artwork_url(path));
+        offer.screenshots = self
+            .screenshots
+            .iter()
+            .flatten()
+            .filter_map(|path| artwork_url(path))
+            .map(|url| Screenshot {
+                url,
+                caption: String::new(),
+            })
+            .collect();
         if let Some(description) = &self.description {
             let first = description.split("</p>").next().unwrap_or(description);
             let mut plain = String::new();
@@ -209,6 +225,15 @@ impl Entry {
         }
         anyhow::bail!("AppImageHub has no compatible downloadable AppImage for this catalog entry")
     }
+}
+
+fn artwork_url(path: &str) -> Option<String> {
+    if path.starts_with("https://appimage.github.io/database/") {
+        return Some(path.to_owned());
+    }
+    path.split('/')
+        .all(safe_name)
+        .then(|| format!("https://appimage.github.io/database/{path}"))
 }
 
 pub(super) fn read_url(url: &str, limit: u64) -> Result<String> {
@@ -464,11 +489,31 @@ mod tests {
 
     #[test]
     fn matches_feed_entries_with_canonical_ids_without_merging_name_variants() {
-        let catalog = Catalog::bundled().unwrap();
-        let feed: Feed = serde_json::from_str(r#"{"items":[{"name":"VLC","links":null,"categories":[null,"AudioVideo"],"description":"<p>Media player</p>"},{"name":"vlcmediaplayerv2"}]}"#).unwrap();
+        let catalog = Catalog;
+        let feed: Feed = serde_json::from_str(
+            r#"{"items":[
+                {
+                    "name":"VLC","links":null,"categories":[null,"AudioVideo"],
+                    "description":"<p>Media player</p>",
+                    "icons":["VLC/icons/128x128/vlc.png"],
+                    "screenshots":["VLC/screenshot.png"]
+                },
+                {"name":"vlcmediaplayerv2"}
+            ]}"#,
+        )
+        .unwrap();
         let id = Identity::Component("org.videolan.VLC".into());
         assert!(feed.items[0].matches(&catalog, &id));
-        assert_eq!(feed.items[0].offer(&catalog).summary, "Media player");
+        let offer = feed.items[0].offer(&catalog);
+        assert_eq!(offer.summary, "Media player");
+        assert_eq!(
+            offer.remote_icon.as_deref(),
+            Some("https://appimage.github.io/database/VLC/icons/128x128/vlc.png")
+        );
+        assert_eq!(
+            offer.screenshots[0].url,
+            "https://appimage.github.io/database/VLC/screenshot.png"
+        );
         assert!(!feed.items[1].matches(&catalog, &id));
     }
 

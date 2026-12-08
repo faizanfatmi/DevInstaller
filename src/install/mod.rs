@@ -16,10 +16,11 @@ use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    catalog::{Backend, Catalog, Format, Identity, Key, Offer, Product},
+    catalog::{Backend, Catalog, Format, Identity, Key, Kind, Offer, Product},
     providers::{self, Log, Operation, Provider, SystemProvider, Update},
 };
 use payload::{download, hash_file, install_payload, is_portable, run_installer};
+use release::Publisher;
 
 #[derive(Debug, Default)]
 pub struct Snapshot {
@@ -150,7 +151,7 @@ impl Store {
                 .unwrap_or_else(|| dirs.home_dir().join(".local/bin"))
         };
         let store = Self {
-            catalog: Catalog::bundled()?,
+            catalog: Catalog,
             providers: providers::detect(),
             root,
             bin,
@@ -201,13 +202,20 @@ impl Store {
 
     pub fn search(&self, query: &str) -> Snapshot {
         let mut result = Snapshot::default();
-        let mut offers: Vec<_> = self
-            .catalog
-            .recipes()
-            .filter(|recipe| recipe.offer.matches(query))
-            .map(|recipe| recipe.offer.clone())
-            .collect();
+        let mut offers = Vec::new();
         std::thread::scope(|scope| {
+            let releases = Publisher::ALL
+                .into_iter()
+                .filter(|publisher| {
+                    publisher.filename().is_some() && publisher.offer("").matches(query)
+                })
+                .map(|publisher| {
+                    (
+                        publisher,
+                        scope.spawn(move || self.releases.latest(publisher)),
+                    )
+                })
+                .collect::<Vec<_>>();
             let hub = self
                 .appimages
                 .as_ref()
@@ -229,6 +237,16 @@ impl Store {
                     Err(_) => result
                         .messages
                         .push(format!("{label} search stopped unexpectedly")),
+                }
+            }
+            for (publisher, request) in releases {
+                let name = publisher.offer("").name;
+                match request.join() {
+                    Ok(Ok(download)) => offers.push(download.offer),
+                    Ok(Err(error)) => result.messages.push(format!("{name} releases · {error:#}")),
+                    Err(_) => result
+                        .messages
+                        .push(format!("{name} release search stopped unexpectedly")),
                 }
             }
             if let Some(hub) = hub {
@@ -266,25 +284,74 @@ impl Store {
         result
     }
 
-    pub fn sources_for(&self, product: Product) -> Product {
-        let additional = std::thread::scope(|scope| {
-            let appimages = scope.spawn(|| self.linked_appimages(&product));
-            let mut sources = match &product.identity {
-                Identity::Component(component) => self.linked_sources(&product, component),
-                Identity::Source(_) => Vec::new(),
+    pub fn details(&self, mut product: Product, installed_only: bool) -> Product {
+        let (additional, artwork) = std::thread::scope(|scope| {
+            let component = match &product.identity {
+                Identity::Component(component) => Some(component.as_str()),
+                Identity::Source(_) => None,
             };
-            sources.extend(appimages.join().unwrap_or_default());
-            sources
+            let appstream = component
+                .filter(|_| {
+                    self.appimages.is_some()
+                        || product
+                            .offers
+                            .iter()
+                            .any(|offer| offer.kind == Kind::Desktop)
+                })
+                .map(|id| scope.spawn(move || flathub::application(id)));
+            let mut additional = Vec::new();
+            if !installed_only {
+                let appimages = scope.spawn(|| self.linked_appimages(&product));
+                if let Some(component) = component {
+                    additional = self.linked_sources(&product, component);
+                }
+                additional.extend(appimages.join().unwrap_or_default());
+            }
+
+            let artwork = appstream
+                .and_then(|request| request.join().ok()?.ok().flatten())
+                .map(|app| {
+                    if !installed_only
+                        && self.appimages.is_some()
+                        && !product.offers.iter().chain(&additional).any(|offer| {
+                            offer.key.backend == Backend::Flatpak && offer.key.origin == "flathub"
+                        })
+                        && let Ok(Some(mut offer)) = app.offer()
+                    {
+                        if !self
+                            .providers
+                            .iter()
+                            .any(|provider| provider.backend <= Backend::Zypper)
+                            && SystemProvider::detect(Backend::Flatpak, "flatpak").is_none()
+                        {
+                            offer.unavailable =
+                                Some("Flatpak is unavailable on this system".into());
+                        }
+                        additional.push(offer);
+                    }
+                    app.artwork()
+                });
+            (additional, artwork)
         });
-        if additional.is_empty() {
-            return product;
+        if !additional.is_empty() {
+            let mut offers = additional;
+            offers.extend(product.offers);
+            product = self
+                .catalog
+                .products(offers)
+                .pop()
+                .expect("matching sources form a product");
         }
-        let mut offers = additional;
-        offers.extend(product.offers);
-        self.catalog
-            .products(offers)
-            .pop()
-            .expect("matching sources form a product")
+        if let Some((icon, screenshots)) = artwork {
+            let offer = &mut product.offers[0];
+            if icon.is_some() {
+                offer.remote_icon = icon;
+            }
+            if !screenshots.is_empty() {
+                offer.screenshots = screenshots;
+            }
+        }
+        product
     }
 
     fn linked_appimages(&self, product: &Product) -> Vec<Offer> {
@@ -326,7 +393,8 @@ impl Store {
                 .filter_map(|provider| {
                     let mut queries: BTreeSet<_> = self
                         .catalog
-                        .source_ids(component, provider.backend)
+                        .source_id(component, provider.backend)
+                        .into_iter()
                         .collect();
                     if provider.backend == Backend::Flatpak {
                         queries.insert(component);
@@ -351,25 +419,16 @@ impl Store {
                 .collect::<Vec<_>>()
         });
         providers::populate_desktop_metadata(&mut additional);
-        if self.appimages.is_some()
-            && !product
-                .offers
-                .iter()
-                .chain(&additional)
-                .any(|offer| offer.key.backend == Backend::Flatpak && offer.key.origin == "flathub")
-            && let Ok(Some(mut offer)) = flathub::offer(component)
-        {
-            if !self
-                .providers
-                .iter()
-                .any(|provider| provider.backend <= Backend::Zypper)
-                && SystemProvider::detect(Backend::Flatpak, "flatpak").is_none()
-            {
-                offer.unavailable = Some("Flatpak is unavailable on this system".into());
-            }
-            additional.push(offer);
-        }
-        additional.extend(self.catalog.recipes().map(|recipe| recipe.offer.clone()));
+        additional.extend(
+            Publisher::ALL
+                .into_iter()
+                .filter(|publisher| {
+                    publisher.filename().is_some()
+                        && publisher.offer("").component.as_deref() == Some(component)
+                })
+                .filter_map(|publisher| self.releases.latest(publisher).ok())
+                .map(|download| download.offer),
+        );
         additional.retain(|offer| self.catalog.identity(offer) == product.identity);
         additional
     }
@@ -398,17 +457,21 @@ impl Store {
                             });
                         }
                         if include_updates
-                            && let Some(recipe) = self
-                                .catalog
-                                .recipes()
-                                .find(|recipe| recipe.offer.key == receipt.offer.key)
+                            && let Some(publisher) = Publisher::for_key(&receipt.offer.key)
                         {
-                            match self.releases.update(recipe, &receipt.offer.version) {
-                                Ok(Some(recipe)) => snapshot.updates.push(Update {
-                                    installed: receipt.offer.clone(),
-                                    available: recipe.offer.version,
-                                }),
-                                Ok(None) => {}
+                            match self.releases.latest(publisher) {
+                                Ok(download)
+                                    if is_newer(
+                                        &download.offer.version,
+                                        &receipt.offer.version,
+                                    ) =>
+                                {
+                                    snapshot.updates.push(Update {
+                                        installed: receipt.offer.clone(),
+                                        available: download.offer.version,
+                                    });
+                                }
+                                Ok(_) => {}
                                 Err(error) => snapshot.messages.push(format!(
                                     "Could not check updates for {} · {error:#}",
                                     receipt.offer.name
@@ -518,7 +581,7 @@ impl Store {
             return result;
         }
         if operation == Operation::Remove {
-            return self.remove(&db, key, log);
+            return self.remove(&db, key);
         }
         if appimage_hub::is_key(key) {
             let (offer, asset) = self.hub_asset(key)?;
@@ -547,40 +610,38 @@ impl Store {
                 log,
             );
         }
-        let recipe = self
-            .catalog
-            .recipes()
-            .find(|recipe| recipe.offer.key == *key)
-            .context("This installation recipe is unavailable")?;
-        let update;
-        let recipe = if operation == Operation::Update {
+        let publisher =
+            Publisher::for_key(key).context("This installation source is unavailable")?;
+        let release = self.releases.latest(publisher)?;
+        if operation == Operation::Update {
             let installed =
                 Self::receipt(&db, key)?.context("Installation record no longer exists")?;
-            update = self
-                .releases
-                .update(recipe, &installed.offer.version)?
-                .context("No newer compatible asset is available")?;
-            &update
-        } else {
-            recipe
-        };
+            anyhow::ensure!(
+                is_newer(&release.offer.version, &installed.offer.version),
+                "No newer compatible asset is available"
+            );
+        }
         let staging = tempfile::tempdir_in(&self.root)?;
-        let payload = download(
-            &recipe.url,
-            &recipe.sha256,
-            recipe.format,
-            staging.path(),
-            log,
-        )?;
+        let payload = if release.format == Format::AppImage {
+            payload::download_appimage(&release.url, Some(&release.sha256), staging.path(), log)?
+        } else {
+            download(
+                &release.url,
+                &release.sha256,
+                release.format,
+                staging.path(),
+                log,
+            )?
+        };
         self.install(
             &db,
-            recipe.offer.clone(),
+            release.offer,
             InstallRequest {
                 source: &payload,
-                format: recipe.format,
-                executable: recipe.executable.as_deref(),
-                check: recipe.check.clone(),
-                elevate: recipe.elevate,
+                format: release.format,
+                executable: Some(release.executable),
+                check: None,
+                elevate: false,
             },
             log,
         )
@@ -653,14 +714,7 @@ impl Store {
                 .and_then(|db| Self::receipt(&db, key))
                 .ok()
                 .flatten()
-                .is_some_and(|receipt| {
-                    !receipt.pending
-                        && (!receipt.files.is_empty()
-                            || self
-                                .catalog
-                                .recipes()
-                                .any(|recipe| recipe.offer.key == *key && recipe.remove.is_some()))
-                })
+                .is_some_and(|receipt| !receipt.pending && !receipt.files.is_empty())
     }
 
     fn install(
@@ -773,40 +827,17 @@ impl Store {
         Ok(())
     }
 
-    fn remove(&self, db: &Connection, key: &Key, log: &Log<'_>) -> Result<()> {
+    fn remove(&self, db: &Connection, key: &Key) -> Result<()> {
         let mut receipt =
             Self::receipt(db, key)?.context("Installation record no longer exists")?;
         anyhow::ensure!(
             !receipt.pending,
             "Finish the interrupted installation before removing it"
         );
-        if receipt.files.is_empty() {
-            let recipe = self
-                .catalog
-                .recipes()
-                .find(|recipe| recipe.offer.key == *key)
-                .context("This installer supplied no uninstall action")?;
-            let action = recipe
-                .remove
-                .as_ref()
-                .context("This installer supplied no uninstall action")?;
-            let staging = tempfile::tempdir_in(&self.root)?;
-            let file = download(
-                &action.url,
-                &action.sha256,
-                action.format,
-                staging.path(),
-                log,
-            )?;
-            run_installer(&file, action.format, recipe.elevate, log)?;
-            if let Some(check) = &receipt.check {
-                anyhow::ensure!(
-                    !check.exists(),
-                    "Uninstaller finished, but {} remains",
-                    check.display()
-                );
-            }
-        }
+        anyhow::ensure!(
+            !receipt.files.is_empty(),
+            "This installer supplied no uninstall action"
+        );
         receipt.removing = true;
         Self::save(db, &receipt)?;
         self.remove_owned_files(db, &receipt)
@@ -1042,7 +1073,7 @@ mod tests {
     fn sandbox() -> (tempfile::TempDir, Store) {
         let dir = tempfile::tempdir().unwrap();
         let store = Store {
-            catalog: Catalog::bundled().unwrap(),
+            catalog: Catalog,
             providers: vec![],
             root: dir.path().to_path_buf(),
             bin: dir.path().join("bin"),
@@ -1057,17 +1088,21 @@ mod tests {
         any(target_arch = "x86_64", target_arch = "aarch64")
     ))]
     #[test]
-    fn details_include_linked_recipes_outside_the_original_search() {
+    fn details_include_linked_publisher_releases_outside_the_original_search() {
         let (_dir, store) = sandbox();
+        store.releases.seed(Publisher::Neovim, "0.12.0");
+        let results = store.search("neovim");
+        assert_eq!(results.products[0].preferred().version, "0.12.0");
         let offer = Offer::new(Key::new(Backend::Pacman, "neovim"), "neovim", "1");
         let mut products = store.catalog.products([offer]);
-        let detail = store.sources_for(products.pop().unwrap());
+        let detail = store.details(products.pop().unwrap(), false);
         assert_eq!(detail.offers.len(), 2);
         assert!(
             detail
                 .offers
                 .iter()
-                .any(|offer| offer.key.backend == Backend::AppImage)
+                .any(|offer| offer.key == Key::new(Backend::AppImage, "neovim")
+                    && offer.version == "0.12.0")
         );
     }
 

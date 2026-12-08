@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
+mod artwork;
 mod storefront;
 mod storefront_theme;
 
@@ -39,8 +40,8 @@ struct Assets;
 
 impl AssetSource for Assets {
     fn load(&self, path: &str) -> anyhow::Result<Option<Cow<'static, [u8]>>> {
-        if let Some(bytes) = storefront::embedded_asset(path) {
-            return Ok(Some(Cow::Borrowed(bytes)));
+        if path == "branding/logo.png" {
+            return Ok(Some(Cow::Borrowed(include_bytes!("../logo.png"))));
         }
         gpui_component_assets::Assets.load(path)
     }
@@ -52,6 +53,9 @@ impl AssetSource for Assets {
 
 fn main() {
     Application::new().with_assets(Assets).run(|cx| {
+        cx.set_http_client(Arc::new(artwork::Client::new(
+            cx.background_executor().clone(),
+        )));
         gpui_component::init(cx);
         cx.on_window_closed(|cx| {
             if cx.windows().is_empty() {
@@ -367,9 +371,10 @@ impl StoreView {
         let (Some(store), Some(product)) = (self.store.clone(), self.details.as_ref()) else {
             return;
         };
-        if self.page == Page::Installed
-            || (!matches!(product.identity, Identity::Component(_))
-                && !product
+        let installed_only = self.page == Page::Installed;
+        if !matches!(product.identity, Identity::Component(_))
+            && (installed_only
+                || !product
                     .offers
                     .iter()
                     .any(|offer| offer.key.backend == Backend::AppImage))
@@ -379,11 +384,11 @@ impl StoreView {
 
         let request = self.detail_request;
         let product = product.clone();
-        self.resolving_sources = true;
+        self.resolving_sources = !installed_only;
         cx.spawn(async move |weak, cx| {
             let resolved = cx
                 .background_executor()
-                .spawn(async move { store.sources_for(product) })
+                .spawn(async move { store.details(product, installed_only) })
                 .await;
             let _ = weak.update(cx, |view, cx| {
                 if view.detail_request == request

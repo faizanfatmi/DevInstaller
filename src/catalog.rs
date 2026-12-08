@@ -124,6 +124,10 @@ pub struct Offer {
     pub component: Option<String>,
     #[serde(default)]
     pub icon: Option<PathBuf>,
+    #[serde(skip)]
+    pub remote_icon: Option<String>,
+    #[serde(skip)]
+    pub screenshots: Vec<Screenshot>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unavailable: Option<String>,
 }
@@ -138,6 +142,8 @@ impl Offer {
             kind: Kind::Package,
             component: None,
             icon: None,
+            remote_icon: None,
+            screenshots: Vec::new(),
             unavailable: None,
         }
     }
@@ -165,77 +171,96 @@ pub enum Format {
     Pkg,
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
-pub struct Recipe {
-    pub offer: Offer,
-    pub platform: String,
-    pub arch: String,
+#[derive(Clone, Debug)]
+pub struct Screenshot {
     pub url: String,
-    pub sha256: String,
-    pub format: Format,
-    #[serde(default)]
-    pub executable: Option<String>,
-    #[serde(default)]
-    pub check: Option<PathBuf>,
-    #[serde(default)]
-    pub remove: Option<RecipeAction>,
-    #[serde(default)]
-    pub elevate: bool,
-    #[serde(default)]
-    pub track_release: bool,
+    pub caption: String,
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
-pub struct RecipeAction {
-    pub url: String,
-    pub sha256: String,
-    pub format: Format,
-}
-
-#[derive(Debug, Deserialize)]
+// Match package identifiers that differ from their AppStream component IDs.
 struct Alias {
-    id: String,
-    sources: Vec<Key>,
+    component: &'static str,
+    package: &'static str,
+    winget: &'static str,
+    brew_origin: &'static str,
 }
 
-#[derive(Debug, Deserialize)]
-struct RecipeCatalog {
-    schema: u32,
-    aliases: Vec<Alias>,
-    recipes: Vec<Recipe>,
+const ALIASES: &[Alias] = &[
+    Alias {
+        component: "org.videolan.VLC",
+        package: "vlc",
+        winget: "VideoLAN.VLC",
+        brew_origin: "Cask",
+    },
+    Alias {
+        component: "org.gimp.GIMP",
+        package: "gimp",
+        winget: "GIMP.GIMP.3",
+        brew_origin: "Cask",
+    },
+    Alias {
+        component: "io.neovim.nvim",
+        package: "neovim",
+        winget: "Neovim.Neovim",
+        brew_origin: "Formula",
+    },
+    Alias {
+        component: "org.jqlang.jq",
+        package: "jq",
+        winget: "jqlang.jq",
+        brew_origin: "Formula",
+    },
+    Alias {
+        component: "org.mozilla.firefox",
+        package: "firefox",
+        winget: "Mozilla.Firefox",
+        brew_origin: "Cask",
+    },
+    Alias {
+        component: "org.blender.Blender",
+        package: "blender",
+        winget: "BlenderFoundation.Blender",
+        brew_origin: "Cask",
+    },
+    Alias {
+        component: "org.inkscape.Inkscape",
+        package: "inkscape",
+        winget: "Inkscape.Inkscape",
+        brew_origin: "Cask",
+    },
+];
+
+impl Alias {
+    fn source_id(&self, backend: Backend) -> Option<&'static str> {
+        match backend {
+            Backend::WinGet => Some(self.winget),
+            Backend::PackageKit
+            | Backend::Apt
+            | Backend::Dnf
+            | Backend::Pacman
+            | Backend::Zypper
+            | Backend::Chocolatey
+            | Backend::Homebrew => Some(self.package),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Debug)]
-pub struct Catalog {
-    data: RecipeCatalog,
-}
+pub struct Catalog;
 
 impl Catalog {
-    pub fn bundled() -> anyhow::Result<Self> {
-        let data: RecipeCatalog = serde_json::from_str(include_str!("../catalog/software.json"))?;
-        anyhow::ensure!(data.schema == 1, "Unsupported bundled catalog schema");
-        Ok(Self { data })
-    }
-
-    pub fn recipes(&self) -> impl Iterator<Item = &Recipe> {
-        self.data.recipes.iter().filter(|recipe| {
-            recipe.platform == std::env::consts::OS && recipe.arch == std::env::consts::ARCH
-        })
-    }
-
     pub(crate) fn identity(&self, offer: &Offer) -> Identity {
-        let alias = self.data.aliases.iter().find(|alias| {
-            alias.sources.iter().any(|key| {
-                key.backend == offer.key.backend
-                    && (key.id == offer.key.native_name()
-                        || (key.backend == Backend::WinGet
-                            && key.id.eq_ignore_ascii_case(&offer.key.id)))
-                    && (key.origin.is_empty() || key.origin == offer.key.origin)
-                    && (key.scope.is_empty() || key.scope == offer.key.scope)
+        let key = &offer.key;
+        let alias = ALIASES.iter().find(|alias| {
+            alias.source_id(key.backend).is_some_and(|id| {
+                (id == key.native_name()
+                    || (key.backend == Backend::WinGet && id.eq_ignore_ascii_case(&key.id)))
+                    && (key.backend != Backend::Homebrew || key.origin == alias.brew_origin)
             })
         });
         let component = alias
-            .map(|alias| alias.id.as_str())
+            .map(|alias| alias.component)
             .or(offer.component.as_deref())
             .map(|id| id.trim_end_matches(".desktop"))
             .filter(|id| !id.is_empty());
@@ -245,34 +270,25 @@ impl Catalog {
         )
     }
 
-    pub(crate) fn source_ids<'a>(
-        &'a self,
-        component: &'a str,
-        backend: Backend,
-    ) -> impl Iterator<Item = &'a str> {
-        self.data
-            .aliases
+    pub(crate) fn source_id(&self, component: &str, backend: Backend) -> Option<&'static str> {
+        ALIASES
             .iter()
-            .filter(move |alias| alias.id == component)
-            .flat_map(|alias| &alias.sources)
-            .filter(move |key| key.backend == backend)
-            .map(|key| key.id.as_str())
+            .find(|alias| alias.component == component)?
+            .source_id(backend)
     }
 
-    pub(crate) fn component_for_appimage(&self, name: &str) -> Option<&str> {
-        let mut matches = self.data.aliases.iter().filter(|alias| {
-            alias
-                .id
-                .rsplit('.')
-                .next()
-                .is_some_and(|id| id.eq_ignore_ascii_case(name))
+    pub(crate) fn component_for_appimage(&self, name: &str) -> Option<&'static str> {
+        let mut matches = ALIASES.iter().filter(|alias| {
+            alias.package.eq_ignore_ascii_case(name)
+                || alias.winget.eq_ignore_ascii_case(name)
                 || alias
-                    .sources
-                    .iter()
-                    .any(|key| key.id.eq_ignore_ascii_case(name))
+                    .component
+                    .rsplit('.')
+                    .next()
+                    .is_some_and(|id| id.eq_ignore_ascii_case(name))
         });
         let alias = matches.next()?;
-        matches.next().is_none().then_some(alias.id.as_str())
+        matches.next().is_none().then_some(alias.component)
     }
 
     pub fn products(&self, offers: impl IntoIterator<Item = Offer>) -> Vec<Product> {
@@ -316,6 +332,20 @@ impl Product {
     pub fn icon(&self) -> Option<&PathBuf> {
         self.offers.iter().find_map(|offer| offer.icon.as_ref())
     }
+
+    pub fn remote_icon(&self) -> Option<&str> {
+        self.offers
+            .iter()
+            .find_map(|offer| offer.remote_icon.as_deref())
+    }
+
+    pub fn screenshots(&self) -> &[Screenshot] {
+        self.offers
+            .iter()
+            .map(|offer| offer.screenshots.as_slice())
+            .find(|screenshots| !screenshots.is_empty())
+            .unwrap_or_default()
+    }
 }
 
 #[cfg(test)]
@@ -324,7 +354,7 @@ mod tests {
 
     #[test]
     fn shared_identity_merges_sources_without_merging_equal_names() {
-        let catalog = Catalog::bundled().unwrap();
+        let catalog = Catalog;
         let offer = |backend, id, component: Option<&str>| {
             let mut offer = Offer::new(Key::new(backend, id), "Example", "1.0");
             offer.component = component.map(str::to_owned);
@@ -346,7 +376,7 @@ mod tests {
 
     #[test]
     fn vlc_keeps_each_installation_under_its_component() {
-        let catalog = Catalog::bundled().unwrap();
+        let catalog = Catalog;
         let native = Offer::new(Key::new(Backend::Pacman, "vlc"), "vlc", "3.0.24");
         let mut flatpak = Offer::new(
             Key::new(Backend::Flatpak, "app/org.videolan.VLC/x86_64/stable"),
