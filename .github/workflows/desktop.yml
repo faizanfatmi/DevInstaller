@@ -60,7 +60,7 @@ jobs:
         shell: bash
         run: |
           mkdir -p "$RUNNER_TEMP/devinstaller-ci"
-          for script in ci.py linux-build.sh package-macos.sh; do
+          for script in ci.py linux-build.sh package-macos.sh gpui-x11-32.patch; do
             git show "$GITHUB_SHA:scripts/$script" > "$RUNNER_TEMP/devinstaller-ci/$script"
           done
       - uses: actions/setup-python@v7

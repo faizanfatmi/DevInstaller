@@ -9,7 +9,7 @@ fi
 "${apt[@]}" update
 "${apt[@]}" install -y --no-install-recommends \
   ca-certificates clang curl file libfontconfig1-dev libssl-dev libwayland-dev \
-  libx11-xcb-dev libxkbcommon-dev libxkbcommon-x11-dev libvulkan-dev
+  libx11-xcb-dev libxkbcommon-dev libxkbcommon-x11-dev libvulkan-dev patch
 
 rustup target add "$RUST_TARGET"
 if [[ "$PACKAGE" == true && "$RUST_TARGET" == x86_64-unknown-linux-gnu ]]; then
@@ -17,7 +17,25 @@ if [[ "$PACKAGE" == true && "$RUST_TARGET" == x86_64-unknown-linux-gnu ]]; then
 elif [[ "$PACKAGE" == true ]]; then
   cargo test --locked --release --target "$RUST_TARGET" --lib --no-default-features
 fi
-cargo build --locked --release --target "$RUST_TARGET"
+
+tool_dir=$(mktemp -d)
+trap 'rm -rf "$tool_dir"' EXIT
+cargo_options=()
+case "$RUST_TARGET" in
+  i686-unknown-linux-gnu|armv7-unknown-linux-gnueabihf)
+    # GPUI 0.2.2 passes a u64 to the X11 portal, which expects a 32-bit c_ulong here.
+    cargo fetch --locked --target "$RUST_TARGET"
+    gpui_archive=$(find "${CARGO_HOME:-$HOME/.cargo}/registry/cache" -name gpui-0.2.2.crate -print -quit)
+    if [[ -z "$gpui_archive" ]]; then
+      echo "Cargo did not download the pinned GPUI archive" >&2
+      exit 1
+    fi
+    tar -xf "$gpui_archive" -C "$tool_dir"
+    patch --batch --forward -d "$tool_dir/gpui-0.2.2" -p1 < "$(dirname "$0")/gpui-x11-32.patch"
+    cargo_options=(--config "paths = [\"$tool_dir/gpui-0.2.2\"]")
+    ;;
+esac
+cargo "${cargo_options[@]}" build --locked --release --target "$RUST_TARGET"
 if [[ "$PACKAGE" != true ]]; then
   exit 0
 fi
@@ -29,8 +47,6 @@ case "$LINUXDEPLOY_ARCH" in
   armhf) checksum=e359161979fa4bee50b92ce7102fb510299caebf34f711d983fba7a8f4bb1c2e ;;
   *) echo "Unknown linuxdeploy architecture: $LINUXDEPLOY_ARCH" >&2; exit 1 ;;
 esac
-tool_dir=$(mktemp -d)
-trap 'rm -rf "$tool_dir"' EXIT
 curl --fail --show-error --location --retry 3 \
   "https://github.com/linuxdeploy/linuxdeploy/releases/download/1-alpha-20251107-1/linuxdeploy-$LINUXDEPLOY_ARCH.AppImage" \
   -o "$tool_dir/linuxdeploy.AppImage"
