@@ -48,7 +48,9 @@ impl StoreView {
                 )
             })
             .map(|layout| {
-                if let Some(product) = &self.details {
+                if self.about_open {
+                    layout.child(self.about_page(palette))
+                } else if let Some(product) = &self.details {
                     layout.child(
                         div()
                             .id("detail-scroll")
@@ -76,6 +78,68 @@ impl StoreView {
                         .child(self.activity(cx)),
                 )
             })
+    }
+
+    fn about_page(&self, palette: Palette) -> impl IntoElement {
+        div()
+            .id("about-page")
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .child(
+                content_column(660.)
+                    .py_8()
+                    .flex()
+                    .flex_col()
+                    .gap_5()
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_4()
+                            .child(img("branding/logo.png").size(px(56.)).rounded(px(14.)))
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .child(page_title("About DevInstaller"))
+                                    .child(
+                                        div()
+                                            .text_sm()
+                                            .text_color(palette.muted())
+                                            .child(concat!("Version ", env!("CARGO_PKG_VERSION"))),
+                                    ),
+                            ),
+                    )
+                    .child(
+                        surface(palette)
+                            .p_5()
+                            .flex()
+                            .flex_col()
+                            .gap_4()
+                            .child(section_title("Credits"))
+                            .children(
+                                [
+                                    ("Faizan-Fatmi", "Main developer"),
+                                    (
+                                        "Md Arif",
+                                        "Designer and contributor of the new architecture idea",
+                                    ),
+                                ]
+                                .into_iter()
+                                .map(|(name, role)| {
+                                    div()
+                                        .flex()
+                                        .flex_col()
+                                        .gap_1()
+                                        .child(div().font_weight(FontWeight::SEMIBOLD).child(name))
+                                        .child(
+                                            div().text_sm().text_color(palette.muted()).child(role),
+                                        )
+                                }),
+                            ),
+                    ),
+            )
     }
 
     fn browse_list(&self, width: Pixels, cx: &Context<Self>) -> impl IntoElement {
@@ -303,7 +367,7 @@ impl StoreView {
                                             .rounded(px(999.))
                                             .icon(icon)
                                             .label(label)
-                                            .selected(active)
+                                            .selected(active && !self.about_open)
                                             .on_click(cx.listener(move |view, _, window, cx| {
                                                 view.navigate(page, cx);
                                                 if page == Page::Search {
@@ -327,7 +391,7 @@ impl StoreView {
                                 Button::new("refresh")
                                     .ghost()
                                     .rounded(px(999.))
-                                    .icon(IconName::Redo)
+                                    .icon(Icon::empty().path("icons/refresh.svg"))
                                     .tooltip("Refresh")
                                     .loading(self.loading && self.details.is_some())
                                     .disabled(self.loading || self.working)
@@ -348,6 +412,19 @@ impl StoreView {
                                     .tooltip("Install from file")
                                     .disabled(self.working || self.store.is_none())
                                     .on_click(cx.listener(|view, _, _, cx| view.choose_local(cx))),
+                            )
+                            .child(
+                                Button::new("about")
+                                    .ghost()
+                                    .rounded(px(999.))
+                                    .icon(IconName::Info)
+                                    .tooltip("About DevInstaller")
+                                    .selected(self.about_open)
+                                    .on_click(cx.listener(|view, _, _, cx| {
+                                        view.about_open = !view.about_open;
+                                        view.scroll_motion = None;
+                                        cx.notify();
+                                    })),
                             ),
                     ),
             )

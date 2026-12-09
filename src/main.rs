@@ -40,10 +40,12 @@ struct Assets;
 
 impl AssetSource for Assets {
     fn load(&self, path: &str) -> anyhow::Result<Option<Cow<'static, [u8]>>> {
-        if path == "branding/logo.png" {
-            return Ok(Some(Cow::Borrowed(include_bytes!("../logo.png"))));
-        }
-        gpui_component_assets::Assets.load(path)
+        let embedded: &[u8] = match path {
+            "branding/logo.png" => include_bytes!("../logo.png"),
+            "icons/refresh.svg" => include_bytes!("../assets/refresh.svg"),
+            _ => return gpui_component_assets::Assets.load(path),
+        };
+        Ok(Some(Cow::Borrowed(embedded)))
     }
 
     fn list(&self, path: &str) -> anyhow::Result<Vec<SharedString>> {
@@ -167,6 +169,7 @@ struct StoreView {
     library_input: Entity<InputState>,
     _input_events: [Subscription; 2],
     page: Page,
+    about_open: bool,
     browse_scroll: ListState,
     browse_results: Rc<[usize]>,
     featured_results: Vec<usize>,
@@ -220,6 +223,7 @@ impl StoreView {
             library_input,
             _input_events: [input_events, library_events],
             page: Page::Explore,
+            about_open: false,
             browse_scroll: ListState::new(0, ListAlignment::Top, px(48.)),
             browse_results: Rc::default(),
             featured_results: Vec::new(),
@@ -282,6 +286,10 @@ impl StoreView {
     }
 
     fn navigate(&mut self, page: Page, cx: &mut Context<Self>) {
+        if std::mem::take(&mut self.about_open) && page == self.page {
+            cx.notify();
+            return;
+        }
         if self.details.take().is_some() && page == self.page {
             self.scroll_motion = None;
             cx.notify();
@@ -845,7 +853,9 @@ mod tests {
 
     #[test]
     fn interface_icons_are_embedded_in_debug_builds() {
-        let icon = Assets.load("icons/search.svg").unwrap().unwrap();
-        assert!(matches!(icon, Cow::Borrowed(bytes) if !bytes.is_empty()));
+        for path in ["icons/search.svg", "icons/refresh.svg"] {
+            let icon = Assets.load(path).unwrap().unwrap();
+            assert!(matches!(icon, Cow::Borrowed(bytes) if !bytes.is_empty()));
+        }
     }
 }
