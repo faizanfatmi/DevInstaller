@@ -24,7 +24,7 @@ if [[ "$mode" == cross-armv7 ]]; then
   export PKG_CONFIG_ALLOW_CROSS_armv7_unknown_linux_gnueabihf=1
   export PKG_CONFIG_LIBDIR_armv7_unknown_linux_gnueabihf=/usr/lib/arm-linux-gnueabihf/pkgconfig:/usr/share/pkgconfig
 elif [[ "$mode" == package-only ]]; then
-  build_tools=()
+  build_tools=(squashfs-tools)
 fi
 
 "${apt[@]}" update
@@ -73,7 +73,17 @@ curl --fail --show-error --location --retry 3 \
   "https://github.com/linuxdeploy/linuxdeploy/releases/download/1-alpha-20251107-1/linuxdeploy-$LINUXDEPLOY_ARCH.AppImage" \
   -o "$tool_dir/linuxdeploy.AppImage"
 echo "$checksum  $tool_dir/linuxdeploy.AppImage" | sha256sum -c -
-chmod +x "$tool_dir/linuxdeploy.AppImage"
+linuxdeploy="$tool_dir/linuxdeploy.AppImage"
+if [[ "$LINUXDEPLOY_ARCH" == armhf ]]; then
+  # The pinned ARM AppImage's runtime is rejected by binfmt under QEMU.
+  # Run its unpacked tools from the checked SquashFS payload instead.
+  unsquashfs -no-progress -offset 793988 -dest "$tool_dir/linuxdeploy" "$linuxdeploy"
+  linuxdeploy="$tool_dir/linuxdeploy/AppRun"
+  export ARCH=armhf
+  export PATH="$tool_dir/linuxdeploy/usr/bin:$PATH"
+else
+  chmod +x "$linuxdeploy"
+fi
 install -m644 logo.png "$tool_dir/io.devinstaller.DevInstaller.png"
 
 mkdir -p dist
@@ -81,7 +91,7 @@ cd dist
 install -Dm644 ../packaging/io.devinstaller.DevInstaller.metainfo.xml \
   AppDir/usr/share/metainfo/io.devinstaller.DevInstaller.appdata.xml
 artifact="DevInstaller${RELEASE_VERSION:+-v$RELEASE_VERSION}-$ARTIFACT_SLUG.AppImage"
-APPIMAGE_EXTRACT_AND_RUN=1 NO_STRIP=1 OUTPUT="$artifact" "$tool_dir/linuxdeploy.AppImage" \
+APPIMAGE_EXTRACT_AND_RUN=1 NO_STRIP=1 OUTPUT="$artifact" "$linuxdeploy" \
   --appdir AppDir \
   --executable "../target/$RUST_TARGET/release/devinstaller" \
   --desktop-file ../packaging/io.devinstaller.DevInstaller.desktop \
