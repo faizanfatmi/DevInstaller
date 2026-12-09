@@ -38,7 +38,7 @@ jobs:
     name: ${{ matrix.slug }}
     needs: targets
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: ${{ matrix.container == 'linux/arm/v7' && 120 || 60 }}
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
@@ -79,11 +79,20 @@ jobs:
         if: matrix.container != ''
         shell: bash
         run: |
+          set -euo pipefail
           channel=$(sed -n 's/^channel = "\([^"]*\)"/\1/p' rust-toolchain.toml)
-          docker run --rm --platform "$BUILD_CONTAINER" \
+          options=(--rm
             -v "$PWD:/src" -v "$RUNNER_TEMP/devinstaller-ci:/ci:ro" -w /src \
-            -e RUST_TARGET -e ARTIFACT_SLUG -e LINUXDEPLOY_ARCH -e RELEASE_VERSION -e PACKAGE \
-            "rust:$channel-bookworm" bash /ci/linux-build.sh
+            -e RUST_TARGET -e ARTIFACT_SLUG -e LINUXDEPLOY_ARCH -e RELEASE_VERSION -e PACKAGE)
+          if [[ "$BUILD_CONTAINER" == linux/arm/v7 ]]; then
+            docker run "${options[@]}" --platform linux/amd64 \
+              "rust:$channel-bookworm" bash /ci/linux-build.sh cross-armv7
+            docker run "${options[@]}" --platform "$BUILD_CONTAINER" \
+              "rust:$channel-bookworm" bash /ci/linux-build.sh package-only
+          else
+            docker run "${options[@]}" --platform "$BUILD_CONTAINER" \
+              "rust:$channel-bookworm" bash /ci/linux-build.sh
+          fi
       - name: Build for native Linux
         if: runner.os == 'Linux' && matrix.container == ''
         shell: bash
