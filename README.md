@@ -1,50 +1,86 @@
-# DevInstaller
+<p align="center">
+  <img src="logo.png" width="96" height="96" alt="DevInstaller logo">
+</p>
 
-<img src="logo.png" width="64" height="64" alt="DevInstaller logo">
+<h1 align="center">DevInstaller</h1>
 
-DevInstaller brings desktop apps, command-line tools, libraries, SDKs, runtimes, and drivers into one searchable desktop store. Choose an install source from the product’s dropdown when it has several compatible sources. The Installed and Updates pages manage each installation through its original source.
+<p align="center"><strong>Find, install, and update software from one desktop app.</strong></p>
+<p align="center">Browse apps, command-line tools, libraries, SDKs, runtimes, and drivers on Linux, Windows, and macOS.</p>
 
-| Platform | Configured software sources | Local installers |
+<p align="center">
+  <a href="https://github.com/faizanfatmi/DevInstaller/releases/tag/v2.0.0-rc1"><img src="https://img.shields.io/badge/Pre--release-v2.0.0--rc1-2563eb?logo=github" alt="Download DevInstaller v2.0.0-rc1"></a>
+  <a href="https://github.com/faizanfatmi/DevInstaller/actions/workflows/build.yml"><img src="https://github.com/faizanfatmi/DevInstaller/actions/workflows/build.yml/badge.svg?branch=main" alt="DevInstaller CI on main"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-GPL--3.0--only-188957" alt="GPL-3.0-only license"></a>
+</p>
+
+<p align="center">
+  <a href="#download">Download</a> ·
+  <a href="#features">Features</a> ·
+  <a href="#build-from-source">Build from source</a> ·
+  <a href="#credits">Credits</a>
+</p>
+
+![DevInstaller’s Explore page showing featured software and a unified app catalog](docs/screenshots/explore.webp)
+
+## Download
+
+**[DevInstaller v2.0.0-rc1](https://github.com/faizanfatmi/DevInstaller/releases/tag/v2.0.0-rc1)** is the current pre-release of the Rust desktop app.
+
+| Platform | Downloads | Run the app |
 | --- | --- | --- |
-| Linux | APT, DNF, pacman, Zypper, PackageKit, Flatpak, AppStream, [AppImageHub](https://appimage.github.io/), and publisher releases | AppImages, portable binaries, and shell scripts |
-| Windows | WinGet, Chocolatey, and publisher releases | Portable executables, EXE, MSI, BAT, CMD, and PowerShell scripts |
-| macOS | Homebrew formulae and casks, plus publisher releases | Portable binaries, APP bundles, DMG files containing an app bundle, PKG, and shell scripts |
+| **Linux** | [x86-64](https://github.com/faizanfatmi/DevInstaller/releases/download/v2.0.0-rc1/DevInstaller-v2.0.0-rc1-linux-x86_64.AppImage) · [x86 (32-bit)](https://github.com/faizanfatmi/DevInstaller/releases/download/v2.0.0-rc1/DevInstaller-v2.0.0-rc1-linux-x86.AppImage) · [ARM64](https://github.com/faizanfatmi/DevInstaller/releases/download/v2.0.0-rc1/DevInstaller-v2.0.0-rc1-linux-arm64.AppImage) · [ARMv7 (32-bit)](https://github.com/faizanfatmi/DevInstaller/releases/download/v2.0.0-rc1/DevInstaller-v2.0.0-rc1-linux-armv7.AppImage) | Make the AppImage executable and open it. |
+| **Windows** | [x86-64](https://github.com/faizanfatmi/DevInstaller/releases/download/v2.0.0-rc1/DevInstaller-v2.0.0-rc1-windows-x86_64.zip) · [x86 (32-bit)](https://github.com/faizanfatmi/DevInstaller/releases/download/v2.0.0-rc1/DevInstaller-v2.0.0-rc1-windows-x86.zip) · [ARM64](https://github.com/faizanfatmi/DevInstaller/releases/download/v2.0.0-rc1/DevInstaller-v2.0.0-rc1-windows-arm64.zip) | Extract the ZIP and run `DevInstaller.exe`. |
+| **macOS** | [Apple Silicon](https://github.com/faizanfatmi/DevInstaller/releases/download/v2.0.0-rc1/DevInstaller-v2.0.0-rc1-macos-arm64.dmg) · [Intel](https://github.com/faizanfatmi/DevInstaller/releases/download/v2.0.0-rc1/DevInstaller-v2.0.0-rc1-macos-x86_64.dmg) | Open the DMG and drag DevInstaller to **Applications**. The bundle is ad-hoc signed. |
 
-The app detects tools available on the current machine. Linux systems with an unsupported native package manager can still use compatible portable sources and configured Flatpak remotes. Native system packages use normal package-manager privileges and restrictions. On Arch, pacman applies updates as a full system upgrade.
+[SHA-256 checksums](https://github.com/faizanfatmi/DevInstaller/releases/download/v2.0.0-rc1/SHA256SUMS) · [All releases](https://github.com/faizanfatmi/DevInstaller/releases) · [Builds from `main`](https://github.com/faizanfatmi/DevInstaller/actions/workflows/build.yml?query=branch%3Amain)
 
-DevInstaller loads listings at runtime from configured providers and groups sources by AppStream identity and known package aliases. The storefront uses system icons and displays artwork from AppImageHub and Flathub metadata where available. AppImageHub listings link to publisher or community downloads. DevInstaller checks the AppImage format and architecture and verifies SHA-256 when the source publishes a digest. Direct publisher releases always require a SHA-256 digest. Selecting a public Flathub source can install the Flatpak prerequisite and add the user Flathub remote if needed.
+The older `v1.2.0` release uses the **UniversalDevManager** name.
 
-DevInstaller checks GitHub Releases for compatible jq and Neovim downloads. These and versioned AppImageHub downloads can report updates in Updates. Portable files installed through DevInstaller can be removed from Installed. One-off scripts and graphical installers may only provide an execution record. Install from file previews the interpreter and privilege level before running an installer.
+## Features
 
-DevInstaller adds the directory for its managed Windows command-line executables to the user PATH when needed. Open a new terminal after a change. WinGet, Chocolatey, and external installers manage their own PATH changes. On Linux and macOS, managed commands are placed in the user’s executable directory, usually `~/.local/bin`.
+- **Explore and search a live catalog.** DevInstaller loads listings from detected providers at runtime and displays icons and screenshots where artwork is available.
+- **Choose an install source.** Matching listings appear together, with a source dropdown when an app can be installed several ways.
+- **Manage your library.** See detected installations and check for updates. DevInstaller uses the original provider for supported update and uninstall operations.
+- **Install from a file.** Open a local installer, portable executable, or supported script. DevInstaller previews the install method before running it.
+- **Use installed command-line tools.** DevInstaller adds its managed Windows executable directory to your user PATH. On Linux and macOS, managed commands usually go in `~/.local/bin`.
 
-## Build
+### Software sources
 
-The `rust-toolchain.toml` file pins Rust. Linux builds also need Clang, fontconfig, Wayland, X11, xkbcommon, and Vulkan development packages. Use the MSVC toolchain on Windows and Xcode on macOS.
+| Platform | Sources |
+| --- | --- |
+| **Linux** | APT, DNF, pacman, Zypper, PackageKit, Flatpak, AppImageHub, and compatible publisher releases. AppStream supplies desktop catalog metadata. |
+| **Windows** | WinGet, Chocolatey, and compatible publisher downloads. |
+| **macOS** | Homebrew formulae and casks, and compatible publisher downloads. |
+
+Available sources depend on your system and its configuration. On Arch, pacman applies updates as a full system upgrade.
+
+## Build from source
+
+DevInstaller is built with **Rust and GPUI**, and the project’s Rust code forbids `unsafe`. The toolchain is pinned in [`rust-toolchain.toml`](rust-toolchain.toml).
 
 ```sh
+git clone https://github.com/faizanfatmi/DevInstaller.git
+cd DevInstaller
 cargo run --locked
-cargo test --locked --lib --no-default-features
+cargo test --locked --all-targets
 ```
 
-Rust code in this repository forbids unsafe code. GPUI and other dependencies handle platform APIs behind their own interfaces.
+Linux builds need Clang and the development packages for fontconfig, Wayland, X11, xkbcommon, and Vulkan. Windows builds use MSVC, and macOS builds use Xcode.
 
-## Continuous integration
+<details>
+<summary>CI and release workflow</summary>
 
-Pushes run the Rust tests for each newly pushed Rust commit and a RustSec audit for each distinct dependency lockfile. Pull requests run tests, RustSec, and a desktop build for each OS. CodeQL scans Rust on pushes and pull requests. Dependabot checks Cargo dependencies and GitHub Actions weekly.
+Pushes run Rust tests and RustSec audits. Pull requests also build the desktop app for each OS. CodeQL analyzes Rust on pushes and pull requests, and Dependabot checks Cargo and GitHub Actions dependencies weekly.
 
-Builds on `main` test and upload installable workflow artifacts for the full desktop matrix.
+GitHub Actions publishes a release when a commit reaches `main` with a line such as `release:2.0.0-rc2`. The workflow tests that revision and waits for all nine packages before publishing the release with `SHA256SUMS`.
 
-| Platform | Architectures | Package |
-| --- | --- | --- |
-| Linux | x86-64, x86 (32-bit), ARM64, ARMv7 (32-bit) | AppImage |
-| Windows | x86-64, x86 (32-bit), ARM64 | ZIP |
-| macOS | Intel x86-64, Apple Silicon ARM64 | DMG |
+</details>
 
-The macOS bundle is ad-hoc signed. Modern macOS supports 64-bit apps, and the supported Windows desktop ARM target is ARM64.
+## Credits
 
-## Releases
+| Contributor | Role |
+| --- | --- |
+| [**Faizan-Fatmi**](https://github.com/faizanfatmi) | Main developer |
+| **Md Arif** | Designer and contributor of the new architecture idea |
 
-To publish a version, put `release:1.3.0` on its own line in a commit message that reaches `main`. The workflow also accepts `relase:` and prerelease versions such as `1.3.0-rc.1`. Each marked commit is tested and packaged at its own revision with the requested version. GitHub publishes the `v1.3.0` tag and release once the full matrix succeeds. The release includes a `SHA256SUMS` file. Use a new version for each release.
-
-Licensed under [GPLv3](LICENSE).
+DevInstaller is licensed under [GPL-3.0-only](LICENSE).
