@@ -71,7 +71,7 @@ jobs:
         if: inputs.version != ''
         shell: bash
         run: python "$RUNNER_TEMP/devinstaller-ci/ci.py" set-version "$RELEASE_VERSION"
-      - uses: docker/setup-qemu-action@v3
+      - uses: docker/setup-qemu-action@v4
         if: matrix.container == 'linux/arm/v7'
         with:
           platforms: arm
